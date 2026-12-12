@@ -1,30 +1,74 @@
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Utility.Raii;
+using Dalamud.Interface.Windowing;
+using GatherBuddy.Crafting;
+using GatherBuddy.RebornUI;
+using Lumina.Excel.Sheets;
+using RebornMaterial;
 using System;
 using System.Collections.Generic;
-using Dalamud.Interface.Windowing;
-using Dalamud.Bindings.ImGui;
-using GatherBuddy.Crafting;
+using System.Numerics;
 
 namespace GatherBuddy.Gui;
 
-public class CraftingStatusWindow : Window
+public class CraftingStatusWindow : M3PanelWindow
 {
+    private static readonly Vector2 DefaultSize = new(380f, 380f);
+
+    private new static readonly WindowSizeConstraints DefaultConstraints = new()
+    {
+        MinimumSize = new Vector2(320f, 240f),
+        MaximumSize = new Vector2(640f, 720f),
+    };
+
+    private static readonly M3WindowAction[] StatusWindowActions =
+    [
+        new("##craft_open_vulcan", FontAwesomeIcon.Hammer, "打开 Vulcan"),
+    ];
+
     private CraftingQueueProcessor? _queueProcessor;
-    private bool? _pendingCollapseState = null;
-    private bool _requestFocus = false;
-    private bool _wasFocusedLastFrame = false;
     private IReadOnlyList<CraftingListItem>? _cachedEstimateQueue = null;
     private CraftingListConsumableSettings? _cachedEstimateConsumables = null;
     private long[] _cachedRemainingEstimatesByIndex = [];
     private int _cachedEstimateQueueCount = -1;
     private int _cachedEstimateActionDelayMs = -1;
 
-    public CraftingStatusWindow() 
-        : base("制作状态###GatherBuddyCraftingStatus", ImGuiWindowFlags.AlwaysAutoResize)
+    public CraftingStatusWindow()
+        : base("制作状态###GatherBuddyCraftingStatus", "制作状态", DefaultSize, DefaultConstraints)
     {
         IsOpen = false;
-        ShowCloseButton = true;
         RespectCloseHotkey = true;
-        SizeCondition = ImGuiCond.Appearing;
+    }
+
+    protected override M3WindowAction[] WindowActions => StatusWindowActions;
+
+    protected override (string Text, Vector4? Color) Status
+    {
+        get
+        {
+            if (_queueProcessor == null)
+            {
+                return (string.Empty, null);
+            }
+
+            var currentState = _queueProcessor.CurrentState;
+            if (currentState == CraftingQueueProcessor.QueueState.Complete)
+            {
+                return ($"已完成全部 {_queueProcessor.QueueCount} 次制作", M3.Severity(M3Severity.Success));
+            }
+
+            var (stateLabel, stateTone, _) = DescribeState(currentState, _queueProcessor.Paused);
+            return (stateLabel, stateTone);
+        }
+    }
+
+    protected override void OnWindowAction(int index)
+    {
+        if (index == 0)
+        {
+            GatherBuddy.VulcanWindow?.RestoreWindow();
+        }
     }
 
     public void SetQueueProcessor(CraftingQueueProcessor? processor)
@@ -34,8 +78,6 @@ public class CraftingStatusWindow : Window
         if (processor == null)
         {
             IsOpen = false;
-            _pendingCollapseState = null;
-            _requestFocus = false;
             return;
         }
 
@@ -48,11 +90,11 @@ public class CraftingStatusWindow : Window
     public void OpenOrRestore()
     {
         if (_queueProcessor == null)
+        {
             return;
+        }
 
-        IsOpen = true;
-        _pendingCollapseState = false;
-        _requestFocus = true;
+        OpenAndRestore();
     }
 
     public override bool DrawConditions()
@@ -60,150 +102,230 @@ public class CraftingStatusWindow : Window
         return _queueProcessor != null && IsOpen;
     }
 
-    public override void PreDraw()
-    {
-        if (!IsOpen)
-            return;
-
-        if (_pendingCollapseState.HasValue)
-        {
-            ImGui.SetNextWindowCollapsed(_pendingCollapseState.Value, ImGuiCond.Always);
-            _pendingCollapseState = null;
-        }
-
-        if (_requestFocus)
-        {
-            ImGui.SetNextWindowFocus();
-            _requestFocus = false;
-        }
-    }
-
-    public override void Draw()
+    protected override void DrawContents()
     {
         if (_queueProcessor == null)
+        {
             return;
-        
-        var isFocused = ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows);
-        if (isFocused)
-        {
-            GatherBuddy.ControllerSupport?.UpdateFocusedWindow("制作状态###GatherBuddyCraftingStatus");
-            _wasFocusedLastFrame = true;
-        }
-        else if (_wasFocusedLastFrame)
-        {
-            GatherBuddy.ControllerSupport?.UpdateFocusedWindow(null);
-            _wasFocusedLastFrame = false;
         }
 
         var currentState = _queueProcessor.CurrentState;
         var currentIndex = _queueProcessor.CurrentQueueIndex;
         var totalCount = _queueProcessor.QueueCount;
         var currentItem = _queueProcessor.CurrentRecipeItem;
+        var complete = currentState == CraftingQueueProcessor.QueueState.Complete;
+        var paused = _queueProcessor.Paused;
 
-        ImGui.TextColored(new System.Numerics.Vector4(0.0f, 1.0f, 0.8f, 1.0f), "制作队列运行中");
-        ImGui.Separator();
-        ImGui.Spacing();
-
-        ImGui.Text($"状态: {GetStateDisplayName(currentState)}");
-        ImGui.Text($"进度: {Math.Min(currentIndex + 1, totalCount)} / {totalCount}");
-
-        if (_queueProcessor.Paused && !string.IsNullOrWhiteSpace(_queueProcessor.PauseReason))
+        var scale = M3.Scale;
+        var (stateLabel, stateTone, stateIcon) = DescribeState(currentState, paused);
+        if (complete)
         {
-            ImGui.PushTextWrapPos();
-            ImGui.TextColored(new System.Numerics.Vector4(1.0f, 0.82f, 0.24f, 1.0f), _queueProcessor.PauseReason);
-            ImGui.PopTextWrapPos();
+            M3Widgets.Banner("##craft_complete_banner", $"已完成全部 {totalCount} 次制作！", M3Severity.Success, FontAwesomeIcon.CheckCircle);
+            ImGui.Dummy(new Vector2(0f, M3.Space2));
+        }
+        else if (paused && !string.IsNullOrWhiteSpace(_queueProcessor.PauseReason))
+        {
+            M3Widgets.Banner("##craft_pause_banner", _queueProcessor.PauseReason, M3Severity.Warning, FontAwesomeIcon.ExclamationTriangle);
+            ImGui.Dummy(new Vector2(0f, M3.Space2));
         }
 
-        if (currentItem != null)
+        var done = Math.Min(currentIndex + 1, totalCount);
+        var fraction = complete ? 1f : totalCount > 0 ? Math.Clamp((float)currentIndex / totalCount, 0f, 1f) : 0f;
+
+        using (M3Card.Begin("##craft_progress_card", accent: stateTone))
         {
-            var recipeSheet = Dalamud.GameData.GetExcelSheet<Lumina.Excel.Sheets.Recipe>();
+            var cardAvail = MathF.Max(1f, ImGui.GetContentRegionAvail().X - M3Card.RightInset);
+            var pillSize = M3Widgets.PillSize(stateLabel, stateIcon);
+            float titleHeight;
+            var rowOriginX = ImGui.GetCursorPosX();
+            using (ImRaii.PushFont(M3.TitleMedium))
+            {
+                titleHeight = MathF.Max(ImGui.GetTextLineHeight(), pillSize.Y);
+                Ui.RowText(complete ? $"已完成全部 {totalCount} 次制作" : $"制作进度：{done} / {totalCount}", titleHeight);
+            }
+
+            if (cardAvail > pillSize.X + M3.Space2)
+            {
+                ImGui.SameLine();
+                ImGui.SetCursorPosX(rowOriginX + cardAvail - pillSize.X);
+                Ui.CenterInRow(titleHeight, pillSize.Y);
+                M3Widgets.Pill("##craft_state", stateLabel, stateTone, stateIcon);
+            }
+
+            ImGui.Dummy(new Vector2(0f, M3.Space1));
+            M3Widgets.LinearProgress(new Vector2(cardAvail, 6f * scale), fraction);
+
+            if (!paused && IsBusyWaitState(currentState))
+            {
+                ImGui.Dummy(new Vector2(0f, M3.Space1));
+                M3Widgets.LinearProgressIndeterminate(new Vector2(cardAvail, 3f * scale));
+            }
+
+            ImGui.Dummy(new Vector2(0f, M3.Space1));
+            var pctText = $"{(int)MathF.Round(fraction * 100f)}%";
+            M3Text.Draw(pctText, M3TextStyle.Muted);
+
+            if (ShouldShowRemainingEstimate(currentState))
+            {
+                var remainingMs = GetRemainingEstimate(currentIndex);
+                var etaText = $"预计剩余约 {CraftingTimeEstimator.FormatDuration(remainingMs)}";
+                var etaWidth = M3Text.Measure(etaText, M3TextStyle.Muted).X;
+                var etaAvail = MathF.Max(0f, ImGui.GetContentRegionAvail().X - M3Card.RightInset);
+                if (etaAvail > etaWidth + M3.Space2)
+                {
+                    ImGui.SameLine();
+                    ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, etaAvail - etaWidth));
+                }
+
+                M3Text.Draw(etaText, M3TextStyle.Muted);
+                M3Tooltip.Hovered("根据队列各项的制作方式估算。宏、标准求解器和仅推进度通过模拟计算；"
+                  + "Raphael 有缓存方案时使用方案长度，否则暂用默认值。"
+                  + "不含采集、修理和切换职业的耗时。");
+            }
+            else if (!ShouldRetainRemainingEstimateCache(currentState))
+            {
+                ResetRemainingEstimateCache();
+            }
+        }
+        if (!complete && currentItem != null)
+        {
+            var recipeSheet = Dalamud.GameData.GetExcelSheet<Recipe>();
             if (recipeSheet != null && recipeSheet.TryGetRow(currentItem.RecipeId, out var recipe))
             {
                 var itemName = recipe.ItemResult.Value.Name.ExtractText();
-                ImGui.Text($"当前配方: {itemName}");
-            }
-        }
+                var itemIconId = recipe.ItemResult.Value.Icon;
+                var jobName = GetCraftingJobName(recipe.CraftType.RowId);
+                var (recipeCraft, recipeTotal) = GetCurrentRecipeCraftNumbers();
+                var subtitle = BuildRecipeSubtitle(jobName, recipeCraft, recipeTotal);
 
-        if (ShouldShowRemainingEstimate(currentState))
-        {
-            var remainingMs = GetRemainingEstimate(currentIndex);
-            ImGui.Text($"预计剩余时间: ~{CraftingTimeEstimator.FormatDuration(remainingMs)}");
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("根据队列各项制作路径估算。宏、标准求解器和仅推进度通过模拟计算，Raphael 在有缓存方案时使用方案长度，否则暂用默认值。不含采集、修理和切换职业的耗时。");
-        }
-        else if (!ShouldRetainRemainingEstimateCache(currentState))
-        {
-            ResetRemainingEstimateCache();
-        }
-
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Spacing();
-
-        if (currentState == CraftingQueueProcessor.QueueState.Complete)
-        {
-            ImGui.TextColored(new System.Numerics.Vector4(0.0f, 1.0f, 0.0f, 1.0f), "队列完成!");
-            ImGui.Spacing();
-            if (ImGui.Button("关闭"))
-            {
-                IsOpen = false;
-                _queueProcessor = null;
-            }
-        }
-        else
-        {
-            ImGui.TextDisabled(_queueProcessor.Paused ? "队列已暂停" : "队列处理中...");
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.Spacing();
-            
-            if (!_queueProcessor.Paused)
-            {
-                if (ImGui.Button("暂停"))
+                using (M3Card.Begin("##craft_recipe_card", "当前配方", FontAwesomeIcon.Scroll, M3.AccentFor(1)))
                 {
-                    _queueProcessor.Pause();
+                    var iconSize = 36f * scale;
+                    var iconMin = ImGui.GetCursorScreenPos();
+                    var iconMax = iconMin + new Vector2(iconSize, iconSize);
+                    ImGui.Dummy(new Vector2(iconSize, iconSize));
+
+                    var drawList = ImGui.GetWindowDrawList();
+                    var rounding = M3ActionIcon.Rounding(iconSize);
+                    var texture = M3ActionIcon.GameIcon(itemIconId);
+                    if (!M3ActionIcon.Image(drawList, texture, iconMin, iconMax, rounding))
+                    {
+                        M3ActionIcon.EmptySlot(drawList, iconMin, iconMax, rounding);
+                    }
+                    else
+                    {
+                        drawList.AddRect(iconMin, iconMax, M3.U32(M3.Scheme.OutlineVariant, 0.8f), rounding, ImDrawFlags.None, 1f * scale);
+                    }
+
+                    ImGui.SameLine(0f, M3.Space2);
+                    using (ImRaii.Group())
+                    {
+                        M3Text.Draw(itemName, M3TextStyle.Body, true);
+                        if (!string.IsNullOrEmpty(subtitle))
+                        {
+                            M3Text.Draw(subtitle, M3TextStyle.Muted);
+                        }
+                    }
+                }
+            }
+        }
+
+        using (M3Card.Begin("##craft_controls_card", "控制", FontAwesomeIcon.SlidersH, M3.AccentFor(2)))
+        {
+            var availWidth = MathF.Max(1f, ImGui.GetContentRegionAvail().X - M3Card.RightInset);
+            if (complete)
+            {
+                if (M3Widgets.Button("##craft_close", "完成", M3ButtonStyle.Filled, FontAwesomeIcon.Check, width: availWidth))
+                {
+                    IsOpen = false;
+                    _queueProcessor = null;
                 }
             }
             else
             {
-                if (ImGui.Button("继续"))
+                var buttonWidth = MathF.Max(64f * scale, (availWidth - M3.Space2) * 0.5f);
+                if (paused)
                 {
-                    _queueProcessor.Resume();
+                    if (M3Widgets.Button("##craft_resume", "继续", M3ButtonStyle.Filled, FontAwesomeIcon.Play, width: buttonWidth))
+                    {
+                        _queueProcessor.Resume();
+                    }
                 }
-            }
-            
-            ImGui.SameLine();
-            if (ImGui.Button("停止"))
-            {
-                CraftingGatherBridge.StopQueue();
-            }
-            
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.Spacing();
-
-            var delay = GatherBuddy.Config.VulcanExecutionDelayMs;
-            ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(150f));
-            if (ImGui.SliderInt("操作延迟 (ms)", ref delay, 0, 1000))
-            {
-                GatherBuddy.Config.VulcanExecutionDelayMs = Math.Clamp(delay, 0, 1000);
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("每个制作操作之间的延迟时间");
-
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.Spacing();
-            
-            if (ImGui.Button("打开 Vulcan 窗口"))
-            {
-                if (GatherBuddy.VulcanWindow != null)
+                else if (M3Widgets.Button("##craft_pause", "暂停", M3ButtonStyle.Tonal, FontAwesomeIcon.Pause, width: buttonWidth))
                 {
-                    GatherBuddy.VulcanWindow.IsOpen = true;
+                    _queueProcessor.Pause();
+                }
+
+                ImGui.SameLine(0f, M3.Space2);
+                if (M3Widgets.Button("##craft_stop", "停止", M3ButtonStyle.Danger, FontAwesomeIcon.Stop, width: buttonWidth, tooltip: "停止制作队列。"))
+                {
+                    CraftingGatherBridge.StopQueue();
+                }
+
+                M3Widgets.Divider(6f);
+
+                M3Text.Draw("操作延迟", M3TextStyle.Label);
+                ImGui.SameLine(0f, M3.Space1);
+                M3Widgets.HelpMarker("每个制作操作之间的延迟。");
+
+                var delay = GatherBuddy.Config.VulcanExecutionDelayMs;
+                var gutter = M3Widgets.SliderValueGutter("1000 ms");
+                var sliderWidth = MathF.Max(80f * scale, ImGui.GetContentRegionAvail().X - M3Card.RightInset - gutter);
+                if (M3Widgets.SliderInt("##craft_action_delay", ref delay, 0, 1000, $"{delay} ms", sliderWidth))
+                {
+                    GatherBuddy.Config.VulcanExecutionDelayMs = Math.Clamp(delay, 0, 1000);
+                    GatherBuddy.Config.Save();
                 }
             }
         }
+    }
+
+    private static bool IsBusyWaitState(CraftingQueueProcessor.QueueState state)
+        => state is CraftingQueueProcessor.QueueState.NavigatingToRetainerBell
+            or CraftingQueueProcessor.QueueState.WithdrawingFromRetainer
+            or CraftingQueueProcessor.QueueState.WaitingForGather
+            or CraftingQueueProcessor.QueueState.WaitingForJobSwitch
+            or CraftingQueueProcessor.QueueState.Repairing
+            or CraftingQueueProcessor.QueueState.ExtractingMateria
+            or CraftingQueueProcessor.QueueState.WaitingForRaphaelSolution;
+
+    private static string GetCraftingJobName(uint craftTypeId)
+    {
+        var classJobSheet = Dalamud.GameData.GetExcelSheet<ClassJob>();
+        if (classJobSheet != null)
+        {
+            var classJobId = craftTypeId + 8;
+            if (classJobSheet.TryGetRow(classJobId, out var classJob) && classJob.RowId > 0)
+            {
+                return classJob.Abbreviation.ExtractText();
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string BuildRecipeSubtitle(string jobName, int recipeCraft, int recipeTotal)
+    {
+        var countText = recipeTotal > 1 ? $"第 {recipeCraft} / {recipeTotal} 次" : "单次制作";
+        return string.IsNullOrEmpty(jobName) ? countText : $"{jobName} · {countText}";
+    }
+
+    private static (string Label, Vector4 Tone, FontAwesomeIcon Icon) DescribeState(CraftingQueueProcessor.QueueState state, bool paused)
+    {
+        if (paused && state != CraftingQueueProcessor.QueueState.Complete)
+        {
+            return ("已暂停", M3.Severity(M3Severity.Warning), FontAwesomeIcon.Pause);
+        }
+
+        var label = GetStateDisplayName(state);
+        return state switch
+        {
+            CraftingQueueProcessor.QueueState.Complete => (label, M3.Severity(M3Severity.Success), FontAwesomeIcon.CheckCircle),
+            CraftingQueueProcessor.QueueState.Crafting => (label, M3.Scheme.Primary, FontAwesomeIcon.Hammer),
+            CraftingQueueProcessor.QueueState.ReadyForCraft => (label, M3.Scheme.Primary, FontAwesomeIcon.Hammer),
+            CraftingQueueProcessor.QueueState.Idle => (label, M3.Scheme.Outline, FontAwesomeIcon.None),
+            _ => (label, M3.Severity(M3Severity.Info), FontAwesomeIcon.HourglassHalf),
+        };
     }
 
     private void ResetRemainingEstimateCache()
@@ -218,7 +340,9 @@ public class CraftingStatusWindow : Window
     private long GetRemainingEstimate(int currentIndex)
     {
         if (_queueProcessor == null)
+        {
             return 0;
+        }
 
         var queue = _queueProcessor.Queue;
         var consumables = _queueProcessor.ListConsumables;
@@ -227,7 +351,9 @@ public class CraftingStatusWindow : Window
          && ReferenceEquals(_cachedEstimateConsumables, consumables)
          && _cachedEstimateQueueCount == queue.Count
          && _cachedEstimateActionDelayMs == actionDelayMs)
+        {
             return GetCachedRemainingEstimateAtIndex(currentIndex);
+        }
 
         _cachedEstimateQueue = queue;
         _cachedEstimateConsumables = consumables;
@@ -240,7 +366,9 @@ public class CraftingStatusWindow : Window
     private long GetCachedRemainingEstimateAtIndex(int currentIndex)
     {
         if (_cachedRemainingEstimatesByIndex.Length == 0)
+        {
             return 0;
+        }
 
         var safeIndex = Math.Clamp(currentIndex, 0, _cachedRemainingEstimatesByIndex.Length - 1);
         return _cachedRemainingEstimatesByIndex[safeIndex];
@@ -249,7 +377,9 @@ public class CraftingStatusWindow : Window
     private static long[] BuildRemainingEstimates(IReadOnlyList<CraftingListItem> queue, int actionDelayMs, CraftingListConsumableSettings? consumables)
     {
         if (queue.Count == 0)
+        {
             return [];
+        }
 
         var remainingByIndex = new long[queue.Count];
         long remainingMs = 0;
@@ -282,7 +412,8 @@ public class CraftingStatusWindow : Window
         return state switch
         {
             CraftingQueueProcessor.QueueState.Idle => "空闲",
-            CraftingQueueProcessor.QueueState.NavigatingToRetainerBell => "前往雇员铃",
+            CraftingQueueProcessor.QueueState.NavigatingToRetainerBell => "前往传唤铃",
+            CraftingQueueProcessor.QueueState.WithdrawingFromRetainer => "从雇员取出材料中",
             CraftingQueueProcessor.QueueState.WaitingForGather => "采集材料中",
             CraftingQueueProcessor.QueueState.WaitingForJobSwitch => "切换职业中",
             CraftingQueueProcessor.QueueState.Repairing => "修理装备中",
@@ -294,47 +425,60 @@ public class CraftingStatusWindow : Window
             _ => "未知"
         };
     }
-    
+
     private (int currentCraft, int totalCrafts) GetCurrentRecipeCraftNumbers()
     {
         if (_queueProcessor == null)
+        {
             return (0, 0);
-        
+        }
+
         var currentItem = _queueProcessor.CurrentRecipeItem;
         if (currentItem == null)
+        {
             return (0, 0);
-        
+        }
+
         var currentIndex = _queueProcessor.CurrentQueueIndex;
         var currentRecipeId = currentItem.RecipeId;
-        
-        int firstIndex = currentIndex;
+
+        var firstIndex = currentIndex;
         while (firstIndex > 0)
         {
             var prevItem = GetQueueItemAt(firstIndex - 1);
             if (prevItem == null || prevItem.RecipeId != currentRecipeId)
+            {
                 break;
+            }
+
             firstIndex--;
         }
-        
-        int lastIndex = currentIndex;
+
+        var lastIndex = currentIndex;
         while (lastIndex < _queueProcessor.QueueCount - 1)
         {
             var nextItem = GetQueueItemAt(lastIndex + 1);
             if (nextItem == null || nextItem.RecipeId != currentRecipeId)
+            {
                 break;
+            }
+
             lastIndex++;
         }
-        
-        int currentCraftNumber = currentIndex - firstIndex + 1;
-        int totalCrafts = lastIndex - firstIndex + 1;
-        
+
+        var currentCraftNumber = currentIndex - firstIndex + 1;
+        var totalCrafts = lastIndex - firstIndex + 1;
+
         return (currentCraftNumber, totalCrafts);
     }
-    
+
     private CraftingListItem? GetQueueItemAt(int index)
     {
         if (_queueProcessor == null || index < 0 || index >= _queueProcessor.QueueCount)
+        {
             return null;
+        }
+
         return _queueProcessor.Queue[index];
     }
 }

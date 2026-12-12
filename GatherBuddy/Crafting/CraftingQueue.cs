@@ -1,7 +1,5 @@
-using System.Collections.Generic;
-using System.Linq;
-using Lumina.Excel.Sheets;
 using Newtonsoft.Json;
+using System.Collections.Generic;
 
 namespace GatherBuddy.Crafting;
 
@@ -88,7 +86,7 @@ public class CraftingListItem
     public uint RecipeId { get; set; }
     public int Quantity { get; set; }
     public ListItemOptions Options { get; set; } = new();
-    public Dictionary<uint, int> IngredientPreferences { get; set; } = new();
+    public Dictionary<uint, int> IngredientPreferences { get; set; } = [];
     public CraftingListConsumableOverrides ConsumableOverrides { get; set; } = new();
     public bool IsOriginalRecipe { get; set; } = false;
     public RecipeCraftSettings? CraftSettings { get; set; }
@@ -104,22 +102,25 @@ public class CraftingListItem
 
 public class CraftingListQueue
 {
-    public List<CraftingListItem> Recipes { get; set; } = new();
-    public List<CraftingListItem> OriginalRecipes { get; set; } = new();
-    public List<uint> ExpandedList { get; set; } = new();
+    public List<CraftingListItem> Recipes { get; set; } = [];
+    public List<CraftingListItem> OriginalRecipes { get; set; } = [];
+    public List<uint> ExpandedList { get; set; } = [];
 
     public void BuildExpandedList()
     {
         ExpandedList.Clear();
         foreach (var recipe in Recipes)
         {
-            ExpandedList.AddRange(Enumerable.Repeat(recipe.RecipeId, recipe.Quantity));
+            for (var i = 0; i < recipe.Quantity; i++)
+            {
+                ExpandedList.Add(recipe.RecipeId);
+            }
         }
     }
 
     public void AddRecipe(uint recipeId, int quantity, bool isOriginalRecipe)
     {
-        var existing = Recipes.FirstOrDefault(r => r.RecipeId == recipeId && r.IsOriginalRecipe == isOriginalRecipe);
+        var existing = Recipes.Find(r => r.RecipeId == recipeId && r.IsOriginalRecipe == isOriginalRecipe);
         if (existing != null)
         {
             existing.Quantity += quantity;
@@ -137,28 +138,32 @@ public class CraftingListQueue
     {
         Clear();
 
+        var recipes = new List<CraftingListItem>();
+        foreach (var item in items)
+        {
+            recipes.Add(new CraftingListItem(item.RecipeId, item.Quantity)
+            {
+                Options = new ListItemOptions
+                {
+                    Skipping = item.Options.Skipping,
+                    NQOnly = item.Options.NQOnly,
+                },
+            });
+        }
+
         var list = new CraftingListDefinition
         {
             SkipIfEnough = skipIfEnough,
             SkipFinalIfEnough = skipFinalIfEnough,
-            Recipes = items
-                .Select(item => new CraftingListItem(item.RecipeId, item.Quantity)
-                {
-                    Options = new ListItemOptions
-                    {
-                        Skipping = item.Options.Skipping,
-                        NQOnly = item.Options.NQOnly,
-                    },
-                })
-                .ToList(),
+            Recipes = recipes,
         };
 
         var plan = list.CreatePlan();
-        OriginalRecipes.AddRange(plan.OriginalRecipes.Select(item => new CraftingListItem(item.RecipeId, item.Quantity)
+        OriginalRecipes.AddRange(plan.OriginalRecipes.ConvertAll(item => new CraftingListItem(item.RecipeId, item.Quantity)
         {
             IsOriginalRecipe = true,
         }));
-        Recipes.AddRange(plan.Recipes.Select(item => new CraftingListItem(item.RecipeId, item.Quantity)
+        Recipes.AddRange(plan.Recipes.ConvertAll(item => new CraftingListItem(item.RecipeId, item.Quantity)
         {
             IsOriginalRecipe = item.IsOriginalRecipe,
         }));

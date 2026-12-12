@@ -1,23 +1,17 @@
-using GatherBuddy.Helpers;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Event;
-using GatherBuddy.Classes;
-using System;
-using System.Linq;
-using GatherBuddy.CustomInfo;
-using System.Collections.Generic;
-using Dalamud.Game.ClientState.Objects.Enums;
-using GatherBuddy.Automation;
-using GatherBuddy.Utilities;
 using GatherBuddy.AutoGather.AtkReaders;
-using GatherBuddy.AutoGather.Helpers;
 using GatherBuddy.AutoGather.Extensions;
+using GatherBuddy.AutoGather.Helpers;
 using GatherBuddy.AutoGather.Lists;
-using GatherBuddy.Data;
+using GatherBuddy.Classes;
+using GatherBuddy.CustomInfo;
 using GatherBuddy.Enums;
-using GatherBuddy.FishTimer;
+using GatherBuddy.Helpers;
 using GatherBuddy.Plugin;
-using GatherBuddy.SeFunctions;
+using GatherBuddy.Utilities;
+using System;
+using System.Collections.Generic;
 
 namespace GatherBuddy.AutoGather
 {
@@ -26,25 +20,50 @@ namespace GatherBuddy.AutoGather
         public bool ShouldUseLuck(Gatherable? gatherable)
         {
             if (gatherable == null)
+            {
                 return false;
+            }
+
             if (LuckUsed || GatheringWindowReader!.HasUnhidden)
+            {
                 return false;
+            }
+
             if (!gatherable.GatheringData.IsHidden && !gatherable.IsTreasureMap)
+            {
                 return false;
+            }
 
             var config = MatchConfigPreset(gatherable).GatherableActions.Luck;
             if (!config.Enabled)
+            {
                 return false;
+            }
+
             if (Player.Level < Actions.Luck.MinLevel)
+            {
                 return false;
+            }
+
             if (Player.Object == null)
+            {
                 return false;
+            }
+
             if (Player.Object.CurrentGp < Actions.Luck.GpCost)
+            {
                 return false;
+            }
+
             if (Player.Object.CurrentGp < config.MinGP)
+            {
                 return false;
+            }
+
             if (Player.Object.CurrentGp > config.MaxGP)
+            {
                 return false;
+            }
 
             return true;
         }
@@ -52,11 +71,19 @@ namespace GatherBuddy.AutoGather
         public bool ShouldUseBountiful(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.Bountiful, config.Bountiful, slot.Item, slot))
+            {
                 return false;
-            if (Player.Status.Any(s => s.StatusId == Actions.BountifulII.EffectId))
+            }
+
+            if (Player.HasStatus(Actions.BountifulII.EffectId))
+            {
                 return false;
+            }
+
             if (CalculateBountifulBonus(slot.Item) < config.Bountiful.MinYieldBonus)
+            {
                 return false;
+            }
 
             return true;
         }
@@ -64,7 +91,9 @@ namespace GatherBuddy.AutoGather
         public bool ShouldUseKingII(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.Yield2, config.Yield2, slot.Item, slot))
+            {
                 return false;
+            }
 
             return true;
         }
@@ -72,7 +101,9 @@ namespace GatherBuddy.AutoGather
         public bool ShouldUseKingI(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.Yield1, config.Yield1, slot.Item, slot))
+            {
                 return false;
+            }
 
             return true;
         }
@@ -81,12 +112,19 @@ namespace GatherBuddy.AutoGather
         {
             if (!CheckConditions(Actions.GivingLand, config.GatherableActions.GivingLand, slot.Item, slot,
                     config.ChooseBestActionsAutomatically))
+            {
                 return false;
+            }
+
             if (!IsGivingLandOffCooldown)
+            {
                 return false;
+            }
             // TGL's provided bonus no longer overcaps in Dawntrail, but keep it at least 5 to avoid wasting GP.
             if (slot.Item.GetInventoryCount() > 9999 - 5 - slot.Yield)
+            {
                 return false;
+            }
 
             return true;
         }
@@ -94,9 +132,14 @@ namespace GatherBuddy.AutoGather
         private unsafe bool ShouldUseTwelvesBounty(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.TwelvesBounty, config.TwelvesBounty, slot.Item, slot))
+            {
                 return false;
+            }
+
             if (slot.Item.GetInventoryCount() > 9999 - 3 - slot.Yield)
+            {
                 return false;
+            }
 
             return true;
         }
@@ -104,7 +147,9 @@ namespace GatherBuddy.AutoGather
         private unsafe bool ShouldUseGift1(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.Gift1, config.Gift1, slot.Item, slot))
+            {
                 return false;
+            }
 
             return true;
         }
@@ -112,7 +157,9 @@ namespace GatherBuddy.AutoGather
         private unsafe bool ShouldUseGift2(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.Gift2, config.Gift2, slot.Item, slot))
+            {
                 return false;
+            }
 
             return true;
         }
@@ -120,7 +167,9 @@ namespace GatherBuddy.AutoGather
         private unsafe bool ShouldUseTiding(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.Tidings, config.Tidings, slot.Item, slot))
+            {
                 return false;
+            }
 
             return true;
         }
@@ -156,13 +205,17 @@ namespace GatherBuddy.AutoGather
         {
             var config = MatchConfigPreset(target.Fish!);
             if (TryUseFishingConsumables(config))
+            {
                 return;
-        
+            }
+
             if (SpiritbondMax > 0)
             {
                 if (GatherBuddy.Config.AutoGatherConfig.DeferMateriaExtractionDuringFishingBuffs && (IsFishing || HasActiveFishingBuff()))
+                {
                     return;
-                
+                }
+
                 if (IsGathering || IsFishing)
                 {
                     if (GatherBuddy.Config.AutoGatherConfig.UseAutoHook && AutoHook.Enabled)
@@ -181,53 +234,42 @@ namespace GatherBuddy.AutoGather
                 }
 
                 DoMateriaExtraction();
-                TaskManager.Enqueue(() =>
-                {
-                    if (GatherBuddy.Config.AutoGatherConfig.UseAutoHook && AutoHook.Enabled)
-                    {
-                        AutoHook.SetPluginState?.Invoke(true);
-                        AutoHook.SetAutoStartFishing?.Invoke(true);
-                    }
-                });
                 return;
             }
 
             if (FreeInventorySlots < 20 && HasReducibleItems())
             {
                 if (GatherBuddy.Config.AutoGatherConfig.DeferReductionDuringFishingBuffs && (IsFishing || HasActiveFishingBuff()))
+                {
                     return;
-                
+                }
+
                 if (IsFishing || IsGathering)
                 {
                     QueueQuitFishingTasks();
                     return;
                 }
 
-            if (GatherBuddy.Config.AutoGatherConfig.UseAutoHook && AutoHook.Enabled)
-            {
-                TaskManager.Enqueue(() =>
-                {
-                    AutoHook.SetPluginState?.Invoke(false);
-                    AutoHook.SetAutoStartFishing?.Invoke(false);
-                });
-            }
-
-            ReduceItems(true, () =>
-            {
                 if (GatherBuddy.Config.AutoGatherConfig.UseAutoHook && AutoHook.Enabled)
                 {
-                    AutoHook.SetPluginState?.Invoke(true);
-                    AutoHook.SetAutoStartFishing?.Invoke(true);
+                    TaskManager.Enqueue(() =>
+                    {
+                        AutoHook.SetPluginState?.Invoke(false);
+                        AutoHook.SetAutoStartFishing?.Invoke(false);
+                    });
                 }
-            });
+
+                ReduceItems(true);
                 return;
             }
 
             if (RepairIfNeededForFishing())
+            {
                 return;
+            }
 
-            var state  = GatherBuddy.EventFramework.FishingState;
-            
+            var state = GatherBuddy.EventFramework.FishingState;
+
             if (!GatherBuddy.Config.AutoGatherConfig.UseAutoHook || !AutoHook.Enabled)
             {
                 if (DoUseConsumablesWithoutCastTime(config, true))
@@ -243,35 +285,40 @@ namespace GatherBuddy.AutoGather
                 {
                     case FishingState.None:
                     case FishingState.PoleReady:
-                        HandleReady(target, config);
+                        HandleReady(target, state);
+                        break;
+                    default:
+                        OnAutoHookFishingActive();
                         break;
                 }
             }
         }
 
-        private void HandleReady(GatherTarget target, ConfigPreset config)
+        private void HandleReady(GatherTarget target, FishingState state)
         {
             LureSuccess = false;
 
-            SetupAutoHookForFishing(target);
-
-            if (GatherBuddy.Config.AutoGatherConfig.UseAutoHook && AutoHook.Enabled)
+            if (GatherBuddy.Config.AutoGatherConfig.UseAutoHook && AutoHook.Enabled
+                && target.Fish is { } fish && PrepareFishingCollectableMode(fish))
             {
-                var hasSnagStatus = Player.Status.Any(s => s.StatusId == 761);
-                var needsSnagging = target.Fish?.Snagging == Snagging.Required;
-                
+                SetupAutoHookForFishing(target);
+                var hasSnagStatus = Player.HasStatus(761);
+                var needsSnagging = fish.Snagging == Snagging.Required;
+
                 if (needsSnagging && !hasSnagStatus)
                 {
-                    GatherBuddy.Log.Debug($"[AutoGather] 为 {target.Fish!.Name[GatherBuddy.Language]} 启用钓组");
+                    GatherBuddy.Log.Debug($"[AutoGather] 为 {fish.Name[GatherBuddy.Language]} 启用钓组");
                     EnqueueActionWithDelay(() => UseAction(Actions.Snagging));
                     return;
                 }
                 else if (!needsSnagging && hasSnagStatus)
                 {
-                    GatherBuddy.Log.Debug($"[AutoGather] 为 {target.Fish!.Name[GatherBuddy.Language]} 禁用钓组");
+                    GatherBuddy.Log.Debug($"[AutoGather] 为 {fish.Name[GatherBuddy.Language]} 禁用钓组");
                     EnqueueActionWithDelay(() => UseAction(Actions.Snagging));
                     return;
                 }
+
+                EnsureAutoHookCasting(target, state);
 
                 var autoStartIsOn = AutoHook.GetAutoStartFishing?.Invoke() == true;
                 if (autoStartIsOn)
@@ -295,14 +342,25 @@ namespace GatherBuddy.AutoGather
         private bool NeedsIdenticalCast(GatherTarget target)
         {
             if (target.Fish == null)
+            {
                 return false;
+            }
+
             if (LastCaughtFish == null)
+            {
                 return false;
+            }
+
             if (PreviouslyCaughtFish == LastCaughtFish)
+            {
                 return false;
+            }
+
             if (LastCaughtFish.FishId == target.Fish.FishId
-             && Player.Status.All(s => !Actions.IdenticalCast.StatusProvide.Contains(s.StatusId)))
+             && !Player.HasAnyStatus(Actions.IdenticalCast.StatusProvide))
+            {
                 return true;
+            }
 
             return false;
         }
@@ -310,14 +368,25 @@ namespace GatherBuddy.AutoGather
         private bool NeedsSurfaceSlap(GatherTarget target)
         {
             if (target.Fish == null)
+            {
                 return false;
+            }
+
             if (LastCaughtFish == null)
+            {
                 return false;
+            }
+
             if (PreviouslyCaughtFish == LastCaughtFish)
+            {
                 return false;
+            }
+
             if (LastCaughtFish.FishId != target.Fish.FishId
-             && Player.Status.All(s => !Actions.SurfaceSlap.StatusProvide.Contains(s.StatusId)))
+             && !Player.HasAnyStatus(Actions.SurfaceSlap.StatusProvide))
+            {
                 return true;
+            }
 
             return false;
         }
@@ -327,18 +396,24 @@ namespace GatherBuddy.AutoGather
         {
             var patienceAction = GetCorrectPatienceAction();
             if (patienceAction == null)
+            {
                 return true;
+            }
 
-            var statuses = patienceAction.StatusProvide;
-            return Player.Status.Any(s => statuses.Contains(s.StatusId));
+            return Player.HasAnyStatus(patienceAction.StatusProvide);
         }
 
-        private Actions.FishingAction? GetCorrectPatienceAction()
+        private static Actions.FishingAction? GetCorrectPatienceAction()
         {
             if (Player.Level >= Actions.PatienceII.MinLevel)
+            {
                 return Actions.PatienceII;
+            }
+
             if (Player.Level >= Actions.Patience.MinLevel)
+            {
                 return Actions.Patience;
+            }
 
             return null;
         }
@@ -348,7 +423,9 @@ namespace GatherBuddy.AutoGather
             System.Diagnostics.Debug.Assert(target == default || target.Gatherable != null);
 
             if (GatheringWindowReader == null)
+            {
                 return;
+            }
 
             if (LastIntegrity > 0 && GatheringWindowReader.IntegrityRemaining > LastIntegrity + 1)
             {
@@ -380,7 +457,7 @@ namespace GatherBuddy.AutoGather
             if (useSkills)
             {
                 var configPreset = MatchConfigPreset(slot.Item);
-                var config       = configPreset.GatherableActions;
+                var config = configPreset.GatherableActions;
 
                 if (configPreset.ChooseBestActionsAutomatically)
                 {
@@ -397,14 +474,17 @@ namespace GatherBuddy.AutoGather
 
                             if (task.Wait(1))
                             {
-                                ActionSequence = task.Result.AsEnumerable().GetEnumerator();
+                                ActionSequence = task.Result.GetEnumerator();
                             }
                             else
                             {
                                 TaskManager.Enqueue(() =>
                                 {
                                     if (task.IsCompleted)
+                                    {
                                         ActionSequence = task.Result.GetEnumerator();
+                                    }
+
                                     return task.IsCompleted;
                                 });
                                 AutoStatus = "正在计算最佳技能序列...";
@@ -421,36 +501,62 @@ namespace GatherBuddy.AutoGather
                         {
                             var action = ActionSequence.Current;
                             if (action != null)
+                            {
                                 EnqueueActionWithDelay(() => UseAction(action));
+                            }
                             else
+                            {
                                 EnqueueGatherItem(slot);
+                            }
                         }
                     }
                 }
                 else
                 {
                     if (ShouldUseWise(GatheringWindowReader.IntegrityRemaining, GatheringWindowReader.IntegrityMax))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.Wise));
+                    }
                     else if (ShouldUseTwelvesBounty(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.TwelvesBounty));
+                    }
                     else if (ShouldUseGift2(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.Gift2));
+                    }
                     else if (ShouldUseGift1(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.Gift1));
+                    }
                     else if (ShouldUseTiding(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.Tidings));
+                    }
                     else if (ShouldUseSolidAgeGatherables(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.SolidAge));
+                    }
                     else if (ShouldUseGivingLand(slot, configPreset))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.GivingLand));
+                    }
                     else if (ShouldUseKingII(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.Yield2));
+                    }
                     else if (ShouldUseKingI(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.Yield1));
+                    }
                     else if (ShouldUseBountiful(slot, config))
+                    {
                         EnqueueActionWithDelay(() => UseAction(Actions.Bountiful));
+                    }
                     else
+                    {
                         EnqueueGatherItem(slot);
+                    }
                 }
             }
             else
@@ -463,7 +569,7 @@ namespace GatherBuddy.AutoGather
         {
             if (GatherBuddy.Config.AutoGatherConfig.UseGivingLandOnCooldown
              && desiredItem != null
-             && desiredItem.NodeType == Enums.NodeType.常规)
+             && desiredItem.NodeType == Enums.NodeType.Regular)
             {
                 var anyCrystal = GetAnyCrystalInNode();
                 return anyCrystal != null && ShouldUseGivingLand(anyCrystal, MatchConfigPreset(anyCrystal.Item));
@@ -496,9 +602,13 @@ namespace GatherBuddy.AutoGather
         {
             var delay = GatherBuddy.Config.AutoGatherConfig.ExecutionDelay;
             if (immediate)
+            {
                 TaskManager.EnqueueImmediate(action);
+            }
             else
+            {
                 TaskManager.Enqueue(action);
+            }
 
             //Always delay the next action by at least 1 tick (2 or 3 in fact in the current implementation).
             //There is a possibility that client state update is happening the same tick when CanAct becomes true, and GBR won't see it if executed before it is done.
@@ -519,15 +629,24 @@ namespace GatherBuddy.AutoGather
         private unsafe void DoCollectibles()
         {
             if (MasterpieceReader?.IsValid != true || CurrentCollectableRotation == null)
+            {
                 return;
+            }
 
-            int collectibility = MasterpieceReader.CollectabilityCurrent;
-            int integrity = MasterpieceReader.IntegrityCurrent;
+            var collectibility = MasterpieceReader.CollectabilityCurrent;
+            var integrity = MasterpieceReader.IntegrityCurrent;
 
             if (integrity > 0)
             {
+                if (GatherBuddy.Config.AutoGatherConfig.AbandonNodes && CurrentCollectableRotation.IsQuantityReached)
+                {
+                    CurrentCollectableRotation = null;
+                    CloseGatheringAddons(false);
+                    return;
+                }
+
                 LastCollectability = collectibility;
-                LastIntegrity      = integrity;
+                LastIntegrity = integrity;
 
                 var collectibleAction = CurrentCollectableRotation.GetNextAction(MasterpieceReader);
 
@@ -538,11 +657,19 @@ namespace GatherBuddy.AutoGather
         private static bool ShouldUseWise(int integrity, int maxIntegrity)
         {
             if (integrity == maxIntegrity)
+            {
                 return false;
+            }
+
             if (Player.Level < Actions.Wise.MinLevel)
+            {
                 return false;
-            if (!Player.Status.Any(s => s.StatusId == Actions.SolidAge.EffectId))
+            }
+
+            if (!Player.HasStatus(Actions.SolidAge.EffectId))
+            {
                 return false;
+            }
 
             return true;
         }
@@ -550,15 +677,25 @@ namespace GatherBuddy.AutoGather
         private bool ShouldUseSolidAgeGatherables(ItemSlot slot, ConfigPreset.GatheringActionsRec config)
         {
             if (!CheckConditions(Actions.SolidAge, config.SolidAge, slot.Item, slot))
+            {
                 return false;
+            }
 
             var yield = slot.Yield;
-            if (Dalamud.Objects.LocalPlayer!.StatusList.Any(s => s.StatusId == Actions.Bountiful.EffectId))
+            if (Player.HasStatus(Actions.Bountiful.EffectId))
+            {
                 yield -= 1;
-            if (Dalamud.Objects.LocalPlayer!.StatusList.Any(s => s.StatusId == Actions.BountifulII.EffectId))
+            }
+
+            if (Player.HasStatus(Actions.BountifulII.EffectId))
+            {
                 yield -= CalculateBountifulBonus(slot.Item);
+            }
+
             if (yield < config.SolidAge.MinYieldTotal)
+            {
                 return false;
+            }
 
             return true;
         }
@@ -567,36 +704,76 @@ namespace GatherBuddy.AutoGather
             bool autoMode = false)
         {
             if (GatheringWindowReader == null || Player.Object == null)
+            {
                 return false;
+            }
             // autoMode = true is used for TGL out-of-order check that occurs before the rotation solver kicks in.
             if (config.Enabled == false && !autoMode)
+            {
                 return false;
+            }
+
             if (Player.Level < action.MinLevel)
+            {
                 return false;
+            }
+
             if (Player.Object.CurrentGp < action.GpCost)
+            {
                 return false;
+            }
+
             if (Player.Object.CurrentGp < config.MinGP && !autoMode)
+            {
                 return false;
+            }
+
             if (Player.Object.CurrentGp > config.MaxGP && !autoMode)
+            {
                 return false;
-            if (action.EffectId != 0 && Player.Status.Any(s => s.StatusId == action.EffectId))
+            }
+
+            if (action.EffectId != 0 && Player.HasStatus(action.EffectId))
+            {
                 return false;
+            }
+
             if (action.QuestId != 0 && !QuestManager.IsQuestComplete(action.QuestId))
+            {
                 return false;
+            }
+
             if (action.EffectType is Actions.EffectType.CrystalsYield && !item.IsCrystal)
+            {
                 return false;
+            }
+
             if (action.EffectType is Actions.EffectType.Integrity && GatheringWindowReader.IntegrityRemaining > Math.Min(2, GatheringWindowReader.IntegrityMax - 1))
+            {
                 return false;
+            }
+
             if (action.EffectType is not Actions.EffectType.Other and not Actions.EffectType.GatherChance && slot.IsRare)
-                    return false;
+            {
+                return false;
+            }
+
             if (config is ConfigPreset.ActionConfigIntegrity config2
              && (!autoMode && config2.MinIntegrity > GatheringWindowReader.IntegrityMax || (config2.FirstStepOnly || autoMode) && GatheringWindowReader.Touched))
+            {
                 return false;
+            }
+
             if (config is ConfigPreset.ActionConfigBoon config3
              && (slot.BoonChance == -1 || !autoMode && (slot.BoonChance < config3.MinBoonChance || slot.BoonChance > config3.MaxBoonChance)))
+            {
                 return false;
+            }
+
             if (action.EffectType is Actions.EffectType.BoonChance && slot.BoonChance == 100)
+            {
                 return false;
+            }
 
             return true;
         }
@@ -604,18 +781,25 @@ namespace GatherBuddy.AutoGather
         public static sbyte CalculateBountifulBonus(Gatherable item)
         {
             if (!QuestManager.IsQuestComplete(Actions.BountifulII.QuestId))
+            {
                 return 1;
+            }
 
             try
             {
-                var glvl      = item.GatheringData.GatheringItemLevel.RowId;
+                var glvl = item.GatheringData.GatheringItemLevel.RowId;
                 var baseValue = WorldData.IlvConvertTable[(int)glvl].BaseGathering;
-                var stat      = DiscipleOfLand.Gathering;
+                var stat = DiscipleOfLand.Gathering;
 
                 if (stat >= baseValue * 11 / 10)
+                {
                     return 3;
+                }
+
                 if (stat >= baseValue * 9 / 10)
+                {
                     return 2;
+                }
 
                 return 1;
             }
@@ -625,27 +809,42 @@ namespace GatherBuddy.AutoGather
             }
         }
 
+        private (ActionType Type, uint Id, long Time)? _lastTravelAction;
+
+        private static unsafe bool CanUseTravelAction(ActionType type, uint id)
+        {
+            var am = ActionManager.Instance();
+            return am != null && !MountTransition && am->GetActionStatus(type, id) == 0;
+        }
+
+        private unsafe bool UseTravelAction(ActionType type, uint id)
+        {
+            // Client state can change between selecting the action and running the queued task.
+            if (!CanUseTravelAction(type, id))
+                return false;
+
+            _lastTravelAction = (type, id, Environment.TickCount64);
+            ActionManager.Instance()->UseAction(type, id, extraParam: type == ActionType.Item ? 65535u : 0u);
+            return true;
+        }
+
+        private bool TryQueueTravelAction(ActionType type, uint id)
+        {
+            if (!CanUseTravelAction(type, id))
+            {
+                return false;
+            }
+
+            EnqueueActionWithDelay(() => UseTravelAction(type, id));
+            return true;
+        }
+
         private bool ActivateGatheringBuffs(bool activateTruth)
         {
-            if (!Player.Status.Any(s => s.StatusId == Actions.Prospect.EffectId) && Player.Level >= Actions.Prospect.MinLevel)
-            {
-                EnqueueActionWithDelay(() => UseAction(Actions.Prospect));
-                return true;
-            }
+            bool TryActivate(Actions.BaseAction buff)
+                => Player.Level >= buff.MinLevel && !Player.HasStatus(buff.EffectId) && TryQueueTravelAction(ActionType.Action, buff.ActionId);
 
-            if (!Player.Status.Any(s => s.StatusId == Actions.Sneak.EffectId) && Player.Level >= Actions.Sneak.MinLevel)
-            {
-                EnqueueActionWithDelay(() => UseAction(Actions.Sneak));
-                return true;
-            }
-
-            if (activateTruth && !Player.Status.Any(s => s.StatusId == Actions.Truth.EffectId))
-            {
-                EnqueueActionWithDelay(() => UseAction(Actions.Truth));
-                return true;
-            }
-
-            return false;
+            return TryActivate(Actions.Prospect) || TryActivate(Actions.Sneak) || (activateTruth && TryActivate(Actions.Truth));
         }
 
         private void QueueStartFishingTasks()

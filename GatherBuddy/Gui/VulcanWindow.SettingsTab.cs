@@ -1,377 +1,184 @@
-using System;
-using System.Linq;
-using System.Numerics;
-using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Colors;
-using ElliLib.Raii;
-using ElliLib.Widgets;
-using FFXIVClientStructs.FFXIV.Client.Game;
-using GatherBuddy.Config;
+﻿using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using GatherBuddy.Crafting;
-using GatherBuddy.Plugin;
-using ImRaii = ElliLib.Raii.ImRaii;
+using GatherBuddy.RebornUI.Settings;
+using RebornMaterial;
+using System;
+using System.Numerics;
 
 namespace GatherBuddy.Gui;
 
 public partial class VulcanWindow
 {
-    private void DrawSettingsTab()
-    {
-        IDisposable tabItem;
-        bool tabOpen;
+    private static readonly string[] SolverModeNames = ["仅使用 Raphael", "标准求解器", "仅完成制作"];
 
-        if (GatherBuddy.ControllerSupport != null)
+    private static readonly string[] SolverModeTooltips =
+    [
+        "执行 Raphael 预先生成的固定制作流程。\n相同条件下按同一顺序使用技能。",
+        "使用改编自 Artisan 的动态求解器。\n根据每一工次的制作状态选择技能。",
+        "以尽快完成制作为目标，跳过提升品质的技能。",
+    ];
+
+    private static readonly VulcanSolverMode[] SolverModes = [VulcanSolverMode.PureRaphael, VulcanSolverMode.StandardSolver, VulcanSolverMode.ProgressOnly];
+
+    private void DrawSettingsPage()
+    {
+        using (M3Card.Begin("vulcan_settings_crafting", "制作", FontAwesomeIcon.Hammer, M3.AccentFor(0)))
         {
-            var handle = GatherBuddy.ControllerSupport.TabNavigation.TabItem("设置##settingsTab", 7, 11);
-            tabItem = handle;
-            tabOpen = handle;
+            DrawSolverMode();
+            SettingRows.Slider("技能执行间隔", "两次制作技能之间的等待时间，单位为毫秒。设为 0 时立即执行，最大为 1000。",
+                GatherBuddy.Config.VulcanExecutionDelayMs, 0, 1000, v => GatherBuddy.Config.VulcanExecutionDelayMs = v);
+            SettingRows.Switch("制作完成后播放提示音", "制作清单或整个清单队列完成后播放提示音。",
+                GatherBuddy.Config.CraftingCompletionSound, v => GatherBuddy.Config.CraftingCompletionSound = v);
+            SettingRows.Slider("制作完成提示音量", "清单或队列完成提示音的播放音量。",
+                GatherBuddy.Config.CraftingSoundPlaybackVolume, 0, 100, v => GatherBuddy.Config.CraftingSoundPlaybackVolume = v,
+                enabled: GatherBuddy.Config.CraftingCompletionSound);
+            SettingRows.Switch("右键菜单选项",
+                "在游戏的右键菜单中显示「在 Vulcan 中打开」「添加到制作清单」和「添加到商店购买清单」。",
+                GatherBuddy.Config.VulcanContextMenuEntries, v => GatherBuddy.Config.VulcanContextMenuEntries = v);
+            SettingRows.Switch("显示配方产物的物品说明", "在配方页将鼠标悬停于配方产物上时，显示游戏内的物品说明。",
+                GatherBuddy.Config.ShowRecipeBrowserTooltips, v => GatherBuddy.Config.ShowRecipeBrowserTooltips = v);
+            SettingRows.Switch("显示材料清单物品说明", "在材料窗口将鼠标悬停于材料名称上时，显示游戏内的物品说明。",
+                GatherBuddy.Config.ShowCraftingMaterialsTooltips, v => GatherBuddy.Config.ShowCraftingMaterialsTooltips = v);
+            SettingRows.Hotkey("打开配方页的快捷键", "打开 Vulcan 并直接进入配方页。",
+                GatherBuddy.Config.VulcanRecipesTabHotkey, v => GatherBuddy.Config.VulcanRecipesTabHotkey = v);
+        }
+
+        using (M3Card.Begin("vulcan_settings_repair", "修理", FontAwesomeIcon.Wrench, M3.AccentFor(1)))
+        {
+            DrawVulcanRepairConfig();
+        }
+
+        using (M3Card.Begin("vulcan_settings_between", "制作间歇", FontAwesomeIcon.Gem, M3.AccentFor(2)))
+        {
+            var materia = GatherBuddy.Config.VulcanMateriaConfig;
+            SettingRows.Switch("启用魔晶石精制", "在两次制作之间，对精炼度达到 100% 的装备精制魔晶石。",
+                materia.Enabled, v => materia.Enabled = v);
+
+            var retainerBell = GatherBuddy.Config.VulcanRetainerBellConfig;
+            SettingRows.Switch("自动前往传唤铃", "开始从雇员取回物品时，自动前往最近的传唤铃。",
+                retainerBell.AutoNavigateToRetainerBell, v => retainerBell.AutoNavigateToRetainerBell = v);
+        }
+
+        using (M3Card.Begin("vulcan_settings_raphael", "Raphael 求解器", FontAwesomeIcon.Brain, M3.AccentFor(3)))
+        {
+            DrawRaphaelConfig();
+        }
+    }
+
+    private static void DrawSolverMode()
+    {
+        var raphaelConfig = GatherBuddy.Config.RaphaelSolverConfig;
+        var index = Math.Max(0, Array.IndexOf(SolverModes, raphaelConfig.SolverMode));
+        var width = MathF.Max(M3Widgets.ComboWidthFor(SolverModeNames[1]), 160f * M3.Scale);
+        var row = M3SettingRow.Begin("求解模式", "Vulcan 选择制作技能的方式。", new Vector2(width, M3Widgets.ComboHeight));
+        ImGui.SetCursorScreenPos(row.ControlPosition);
+        var changed = M3Widgets.Combo("##vulcan_solver_mode", ref index, SolverModeNames.Length, i => SolverModeNames[i], width,
+            itemTooltip: i => SolverModeTooltips[i]);
+        M3SettingRow.End(row);
+
+        if (!changed || index < 0 || index >= SolverModes.Length || SolverModes[index] == raphaelConfig.SolverMode)
+        {
+            return;
+        }
+
+        raphaelConfig.SolverMode = SolverModes[index];
+        GatherBuddy.Config.Save();
+        CraftingGameInterop.ReloadSolvers();
+    }
+
+    private static void DrawVulcanRepairConfig()
+    {
+        var config = GatherBuddy.Config.VulcanRepairConfig;
+        SettingRows.Switch("启用修理", "在两次制作之间按需修理装备。", config.Enabled, v => config.Enabled = v);
+        SettingRows.Slider("修理阈值", "任一装备的耐久度低于此百分比时进行修理。",
+            config.RepairThreshold, 0, 99, v => config.RepairThreshold = v);
+        SettingRows.Switch("优先找修理工修理", "有可用的修理工且金币足够时，优先委托修理工，否则自行修理。",
+            config.PrioritizeNPCRepair, v => config.PrioritizeNPCRepair = v);
+
+        if (!config.PrioritizeNPCRepair)
+        {
+            return;
+        }
+
+        using var sub = M3SubGroup.Begin();
+        var npcs = RepairNPCHelper.RepairNPCs;
+        var current = config.PreferredRepairNPC;
+        var index = 0;
+        if (current != null)
+        {
+            var found = npcs.FindIndex(n => n.DataId == current.DataId);
+            index = found >= 0 ? found + 1 : 0;
+        }
+
+        var supporting = npcs.Count == 0
+            ? "正在加载修理工列表。"
+            : "选择需要修理时前往的修理工。选「当前区域的修理工」时，可使用附近任意修理工。";
+        if (!M3Widgets.RowCombo("首选修理工", ref index, npcs.Count + 1,
+                i => i == 0 ? "当前区域的修理工" : $"{npcs[i - 1].Name} - {GetTerritoryName(npcs[i - 1].TerritoryType)}",
+                supporting, search: true))
+        {
+            return;
+        }
+
+        if (index <= 0 || index > npcs.Count)
+        {
+            config.PreferredRepairNPC = null;
+            config.PreferredRepairNPCDataId = 0;
         }
         else
         {
-            var handle = ImRaii.TabItem("设置##settingsTab");
-            tabItem = handle;
-            tabOpen = handle.Success;
+            var npc = npcs[index - 1];
+            config.PreferredRepairNPC = npc;
+            config.PreferredRepairNPCDataId = npc.DataId;
         }
 
-        using (tabItem)
-        {
-            if (!tabOpen)
-                return;
-
-            var coordinator = GatherBuddy.RaphaelSolveCoordinator;
-            var raphaelConfig = GatherBuddy.Config.RaphaelSolverConfig;
-
-            var currentMode = raphaelConfig.SolverMode;
-            var modeNames = new[] { "纯 Raphael", "标准求解器", "仅推进度" };
-            var safeModeIndex = Math.Clamp((int)currentMode, 0, modeNames.Length - 1);
-            ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(150f));
-            if (ImGui.BeginCombo("求解器模式###SolverMode", modeNames[safeModeIndex]))
-            {
-                if (ImGui.Selectable("纯 Raphael", currentMode == VulcanSolverMode.PureRaphael))
-                {
-                    raphaelConfig.SolverMode = VulcanSolverMode.PureRaphael;
-                    GatherBuddy.Config.Save();
-                    CraftingGameInterop.ReloadSolvers();
-                }
-                if (ImGui.IsItemHovered())
-                {
-                    ImGui.BeginTooltip();
-                    ImGui.TextUnformatted("纯 Raphael: 使用 Raphael 求解器生成固定循环");
-                    ImGui.TextUnformatted("结果稳定且较优");
-                    ImGui.EndTooltip();
-                }
-
-                if (ImGui.Selectable("标准求解器", currentMode == VulcanSolverMode.StandardSolver))
-                {
-                    raphaelConfig.SolverMode = VulcanSolverMode.StandardSolver;
-                    GatherBuddy.Config.Save();
-                    CraftingGameInterop.ReloadSolvers();
-                }
-                if (ImGui.IsItemHovered())
-                {
-                    ImGui.BeginTooltip();
-                    ImGui.TextUnformatted("标准求解器: 基于 Artisan 改造的动态求解器");
-                    ImGui.TextUnformatted("会响应状态, 更灵活");
-                    ImGui.EndTooltip();
-                }
-
-                if (ImGui.Selectable("仅推进度", currentMode == VulcanSolverMode.ProgressOnly))
-                {
-                    raphaelConfig.SolverMode = VulcanSolverMode.ProgressOnly;
-                    GatherBuddy.Config.Save();
-                    CraftingGameInterop.ReloadSolvers();
-                }
-                if (ImGui.IsItemHovered())
-                {
-                    ImGui.BeginTooltip();
-                    ImGui.TextUnformatted("仅推进度: 不使用品质技能完成制作");
-                    ImGui.TextUnformatted("执行最快, 不提升品质");
-                    ImGui.EndTooltip();
-                }
-                ImGui.EndCombo();
-            }
-
-            var delay = GatherBuddy.Config.VulcanExecutionDelayMs;
-            ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(150f));
-            if (ImGui.SliderInt("操作延迟 (ms)", ref delay, 0, 1000))
-            {
-                GatherBuddy.Config.VulcanExecutionDelayMs = Math.Clamp(delay, 0, 1000);
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("每个制作操作之间的延迟毫秒数 (0 = 立即, 最大 1000 ms)");
-
-            var completionSound = GatherBuddy.Config.CraftingCompletionSound;
-            if (ImGui.Checkbox("制作完成后播放声音", ref completionSound))
-            {
-                GatherBuddy.Config.CraftingCompletionSound = completionSound;
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("制作清单或整个清单队列完成后播放提示音");
-
-            if (GatherBuddy.Config.CraftingCompletionSound)
-            {
-                var soundVolume = GatherBuddy.Config.CraftingSoundPlaybackVolume;
-                ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(150f));
-                if (ImGui.SliderInt("制作完成提示音量", ref soundVolume, 0, 100))
-                {
-                    GatherBuddy.Config.CraftingSoundPlaybackVolume = Math.Clamp(soundVolume, 0, 100);
-                    GatherBuddy.Config.Save();
-                }
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("清单或队列完成提示音的播放音量");
-            }
-
-            var ctxMenuEntries = GatherBuddy.Config.VulcanContextMenuEntries;
-            if (ImGui.Checkbox("启用右键菜单入口", ref ctxMenuEntries))
-            {
-                GatherBuddy.Config.VulcanContextMenuEntries = ctxMenuEntries;
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("在游戏内右键菜单中显示 Vulcan 相关入口\n包括“在 Vulcan 中打开”“加入制作清单”“加入商店购买清单”");
-
-            var showRecipeBrowserTooltips = GatherBuddy.Config.ShowRecipeBrowserTooltips;
-            if (ImGui.Checkbox("显示配方浏览器物品提示", ref showRecipeBrowserTooltips))
-            {
-                GatherBuddy.Config.ShowRecipeBrowserTooltips = showRecipeBrowserTooltips;
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("在配方选项卡中悬停配方结果时显示物品原生提示");
-
-            var showCraftingMaterialsTooltips = GatherBuddy.Config.ShowCraftingMaterialsTooltips;
-            if (ImGui.Checkbox("显示材料清单物品提示", ref showCraftingMaterialsTooltips))
-            {
-                GatherBuddy.Config.ShowCraftingMaterialsTooltips = showCraftingMaterialsTooltips;
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("在材料清单窗口中悬停材料名称时显示物品原生提示");
-
-            if (Widget.ModifiableKeySelector("打开配方选项卡快捷键",
-                    "设置快捷键直接打开 Vulcan 的配方选项卡",
-                    VulcanUiScaling.Scaled(220f),
-                    GatherBuddy.Config.VulcanRecipesTabHotkey,
-                    k => GatherBuddy.Config.VulcanRecipesTabHotkey = k,
-                    Configuration.ValidKeys))
-            {
-                GatherBuddy.Config.Save();
-            }
-
-            DrawVulcanRepairConfig();
-
-            DrawVulcanMateriaConfig();
-
-            DrawVulcanRetainerBellConfig();
-
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.Spacing();
-
-            ImGui.Text("Raphael 求解器");
-            ImGui.Separator();
-            ImGui.Spacing();
-
-            ImGui.BeginGroup();
-            ImGui.Text("  最大并发: ");
-            ImGui.SameLine();
-            var maxConcurrent = raphaelConfig.MaxConcurrentRaphaelProcesses;
-            ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(100f));
-            if (ImGui.InputInt("###MaxConcurrent", ref maxConcurrent, 1, 1))
-            {
-                raphaelConfig.MaxConcurrentRaphaelProcesses = Math.Max(1, maxConcurrent);
-                GatherBuddy.Config.Save();
-            }
-
-            ImGui.Text("  求解超时 (分钟): ");
-            ImGui.SameLine();
-            var timeoutMinutes = raphaelConfig.RaphaelTimeoutMinutes;
-            ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(100f));
-            if (ImGui.InputInt("###RaphaelTimeout", ref timeoutMinutes, 1, 1))
-            {
-                raphaelConfig.RaphaelTimeoutMinutes = Math.Max(1, Math.Min(60, timeoutMinutes));
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("每次 Raphael 求解的超时时间, 超时后方案会标记为失败并跳过制作");
-
-            ImGui.Text("  缓存最长保留 (天): ");
-            ImGui.SameLine();
-            var maxAgeDays = raphaelConfig.SolutionCacheMaxAgeDays;
-            ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(100f));
-            if (ImGui.InputInt("###CacheMaxAge", ref maxAgeDays, 1, 10))
-            {
-                raphaelConfig.SolutionCacheMaxAgeDays = Math.Max(1, Math.Min(365, maxAgeDays));
-                GatherBuddy.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("插件加载时丢弃超过指定天数的方案");
-
-            ImGui.Spacing();
-            var backloadProgress = raphaelConfig.RaphaelBackloadProgress;
-            if (ImGui.Checkbox("  末段补进度###RaphaelBackloadProgress", ref backloadProgress))
-            {
-                raphaelConfig.RaphaelBackloadProgress = backloadProgress;
-                GatherBuddy.Config.Save();
-                coordinator.Clear();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("仅在循环末段使用推进度技能\n可能降低可达品质, 追求最高品质时关闭\n修改此项会清空方案缓存");
-
-            var allowSpecialist = raphaelConfig.RaphaelAllowSpecialistActions;
-            if (ImGui.Checkbox("  允许专家技能###RaphaelAllowSpecialist", ref allowSpecialist))
-            {
-                raphaelConfig.RaphaelAllowSpecialistActions = allowSpecialist;
-                GatherBuddy.Config.Save();
-                coordinator.Clear();
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("关闭时, 即使当前为专家, Raphael 也会生成非专家循环\n仅在需要 Raphael 使用专家技能时启用\n修改此项会清空方案缓存");
-
-            var activeColor = coordinator.ActiveSolves > 0 ? ImGuiColors.HealerGreen : ImGuiColors.DalamudGrey;
-            ImGui.TextColored(activeColor, $"  活动求解: {coordinator.ActiveSolves}/{raphaelConfig.MaxConcurrentRaphaelProcesses}");
-
-            var pendingColor = coordinator.PendingSolves > 0 ? ImGuiColors.DalamudOrange : ImGuiColors.DalamudGrey;
-            ImGui.TextColored(pendingColor, $"  等待中: {coordinator.PendingSolves}");
-
-            var cachedColor = coordinator.CachedSolutionCount > 0 ? ImGuiColors.HealerGreen : ImGuiColors.DalamudGrey;
-            ImGui.TextColored(cachedColor, $"  已缓存方案: {coordinator.CachedSolutionCount}");
-
-            if (ImGui.Button("清空缓存", VulcanUiScaling.Scaled(150f, 0f)))
-            {
-                coordinator.Clear();
-            }
-            ImGui.EndGroup();
-        }
+        GatherBuddy.Config.Save();
     }
 
-    private void DrawVulcanRepairConfig()
+    private static void DrawRaphaelConfig()
     {
-        var config = GatherBuddy.Config.VulcanRepairConfig;
+        var coordinator = GatherBuddy.RaphaelSolveCoordinator;
+        var raphaelConfig = GatherBuddy.Config.RaphaelSolverConfig;
 
-        var enabled = config.Enabled;
-        if (ImGui.Checkbox("启用修理", ref enabled))
-        {
-            config.Enabled = enabled;
-            GatherBuddy.Config.Save();
-        }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("需要时在制作间自动修理装备");
+        SettingRows.Number("最大并行求解数", "允许同时运行的 Raphael 求解任务数。",
+            raphaelConfig.MaxConcurrentRaphaelProcesses, 1, 1000, v => raphaelConfig.MaxConcurrentRaphaelProcesses = v);
+        SettingRows.Number("求解超时",
+            "每项 Raphael 求解最多允许的分钟数。超时会记为求解失败，并跳过这项制作。",
+            raphaelConfig.RaphaelTimeoutMinutes, 1, 60, v => raphaelConfig.RaphaelTimeoutMinutes = v, 1, "分钟");
+        SettingRows.Number("缓存保留天数", "插件加载时清理超过保留天数的求解方案。",
+            raphaelConfig.SolutionCacheMaxAgeDays, 1, 365, v => raphaelConfig.SolutionCacheMaxAgeDays = v, 1, "天");
 
-        var threshold = config.RepairThreshold;
-        ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(150f));
-        if (ImGui.SliderInt("修理阈值 (%)", ref threshold, 0, 99))
+        if (SettingRows.Switch("最后推进进展",
+                "仅在制作流程末尾使用推进进展的技能。可能会降低可达品质；若希望达到最高品质，请关闭此项。"
+              + "更改此项会清空求解缓存。",
+                raphaelConfig.RaphaelBackloadProgress, v => raphaelConfig.RaphaelBackloadProgress = v))
         {
-            config.RepairThreshold = threshold;
-            GatherBuddy.Config.Save();
+            coordinator.Clear();
         }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("最低装备耐久低于此百分比时修理");
 
-        var prioritizeNPC = config.PrioritizeNPCRepair;
-        if (ImGui.Checkbox("优先 NPC 修理", ref prioritizeNPC))
+        if (SettingRows.Switch("允许使用专家技能",
+                "默认关闭。关闭时，即使当前职业已设为专家，Raphael 也只生成无需专家技能的制作流程。 "
+              + "更改此项会清空求解缓存。",
+                raphaelConfig.RaphaelAllowSpecialistActions, v => raphaelConfig.RaphaelAllowSpecialistActions = v))
         {
-            config.PrioritizeNPCRepair = prioritizeNPC;
-            GatherBuddy.Config.Save();
+            coordinator.Clear();
         }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("有可用 NPC 且金币足够时使用 NPC 修理, 否则自行修理");
-        
-        if (config.PrioritizeNPCRepair)
-        {
-            ImGui.Spacing();
-            ImGui.Text("偏好修理 NPC:");
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("选择需要修理时前往的修理 NPC");
-            
-            ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(300f));
-            var currentNPC = config.PreferredRepairNPC;
-            var displayText = currentNPC != null 
-                ? $"{currentNPC.Name} ({GetTerritoryName(currentNPC.TerritoryType)})"
-                : "当前区域 NPC";
-            
-            if (ImGui.BeginCombo("##PreferredRepairNPC", displayText))
-            {
-                ImGui.SetNextItemWidth(VulcanUiScaling.Scaled(280f));
-                ImGui.InputTextWithHint("##RepairNPCSearch", "搜索 NPC...", ref _repairNPCSearchInput, 256);
-                ImGui.Separator();
-                
-                if (ImGui.Selectable("当前区域 NPC", currentNPC == null))
-                {
-                    config.PreferredRepairNPC = null;
-                    config.PreferredRepairNPCDataId = 0;
-                    GatherBuddy.Config.Save();
-                }
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("使用当前区域任意修理 NPC");
-                
-                var repairNPCs = Crafting.RepairNPCHelper.RepairNPCs;
-                if (repairNPCs.Count == 0)
-                {
-                    ImGui.TextDisabled("尚未加载修理 NPC...");
-                }
-                else
-                {
-                    var searchLower = _repairNPCSearchInput.ToLowerInvariant();
-                    var filteredNPCs = string.IsNullOrWhiteSpace(_repairNPCSearchInput)
-                        ? repairNPCs
-                        : repairNPCs.Where(npc => 
-                            npc.Name.ToLowerInvariant().Contains(searchLower) ||
-                            GetTerritoryName(npc.TerritoryType).ToLowerInvariant().Contains(searchLower)).ToList();
-                    
-                    if (filteredNPCs.Count == 0)
-                    {
-                        ImGui.TextDisabled("没有匹配搜索的 NPC...");
-                    }
-                    else
-                    {
-                        foreach (var npc in filteredNPCs)
-                        {
-                            var territoryName = GetTerritoryName(npc.TerritoryType);
-                            var npcLabel = $"{npc.Name} - {territoryName}";
-                            
-                            if (ImGui.Selectable(npcLabel, currentNPC?.DataId == npc.DataId))
-                            {
-                                config.PreferredRepairNPC = npc;
-                                config.PreferredRepairNPCDataId = npc.DataId;
-                                GatherBuddy.Config.Save();
-                            }
-                        }
-                    }
-                }
-                
-                ImGui.EndCombo();
-            }
-        }
-    }
-    
-    private void DrawVulcanMateriaConfig()
-    {
-        var config = GatherBuddy.Config.VulcanMateriaConfig;
 
-        var enabled = config.Enabled;
-        if (ImGui.Checkbox("启用魔晶石精制", ref enabled))
-        {
-            config.Enabled = enabled;
-            GatherBuddy.Config.Save();
-        }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("在制作间从精炼度满的装备中自动精制魔晶石");
-    }
+        M3Widgets.SectionLabel("状态");
+        var muted = M3.Scheme.OnSurfaceVariant;
+        M3Widgets.RowValue("正在求解", $"{coordinator.ActiveSolves} / {raphaelConfig.MaxConcurrentRaphaelProcesses}", null,
+            coordinator.ActiveSolves > 0 ? M3.Severity(M3Severity.Success) : muted);
+        M3Widgets.RowValue("等待求解", coordinator.PendingSolves.ToString(), null,
+            coordinator.PendingSolves > 0 ? M3.Severity(M3Severity.Warning) : muted);
+        M3Widgets.RowValue("已缓存方案", coordinator.CachedSolutionCount.ToString(), null,
+            coordinator.CachedSolutionCount > 0 ? M3.Severity(M3Severity.Success) : muted);
 
-    private void DrawVulcanRetainerBellConfig()
-    {
-        var config = GatherBuddy.Config.VulcanRetainerBellConfig;
-
-        var autoNav = config.AutoNavigateToRetainerBell;
-        if (ImGui.Checkbox("自动前往传唤铃", ref autoNav))
+        if (M3Widgets.RowButton("清理求解缓存", "清空缓存", "删除所有已保存的 Raphael 求解方案。", M3ButtonStyle.Outlined,
+                FontAwesomeIcon.Trash))
         {
-            config.AutoNavigateToRetainerBell = autoNav;
-            GatherBuddy.Config.Save();
+            coordinator.Clear();
+            M3Snackbar.Show("已清空 Raphael 求解缓存。");
         }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("开始雇员补货时自动前往最近的传唤铃");
     }
 }

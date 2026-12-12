@@ -1,3 +1,5 @@
+// blackappleD fork: the fork-specific code in this file still uses LINQ, which upstream bans via BannedApiAnalyzers.
+#pragma warning disable RS0030
 using GatherBuddy.Interfaces;
 using System;
 using System.Collections.Generic;

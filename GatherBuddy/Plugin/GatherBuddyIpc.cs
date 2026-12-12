@@ -1,12 +1,15 @@
+// blackappleD fork: the fork-specific code in this file still uses LINQ, which upstream bans via BannedApiAnalyzers.
+#pragma warning disable RS0030
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using GatherBuddy.AutoGather.Lists;
 using GatherBuddy.Crafting;
 using GatherBuddy.Interfaces;
 using GatherBuddy.Vulcan.Vendors;
+using System.Threading;
 
 namespace GatherBuddy.Plugin;
 
@@ -39,11 +42,16 @@ public sealed class GatherBuddyIpc : IDisposable
     public const int CraftingListBusy = -3;
 
     private readonly GatherBuddy _plugin;
+    private readonly EzIPCDisposalToken[] _ipcTokens;
+    private int _disposed;
+
+    private bool IsDisposed
+        => Volatile.Read(ref _disposed) != 0;
 
     public GatherBuddyIpc(GatherBuddy plugin)
     {
         _plugin = plugin;
-        EzIPC.Init(this, GatherBuddy.InternalName);
+        _ipcTokens = EzIPC.Init(this, GatherBuddy.InternalName);
         Debug.Assert(AutoGatherWaiting != null);
         Debug.Assert(AutoGatherEnabledChanged != null);
     }
@@ -55,29 +63,41 @@ public sealed class GatherBuddyIpc : IDisposable
 
     [EzIPC]
     public uint Identify(string text)
-        => _plugin.Executor.Identificator.IdentifyGatherable(text)?.ItemId
-         ?? _plugin.Executor.Identificator.IdentifyFish(text)?.ItemId ?? 0;
+    {
+        if (IsDisposed || string.IsNullOrEmpty(text))
+        {
+            return 0;
+        }
+
+        return _plugin.Executor?.Identificator?.IdentifyItem(text) ?? 0;
+    }
 
     [EzIPC]
     public bool IsAutoGatherEnabled()
-        => GatherBuddy.AutoGather.Enabled;
+        => !IsDisposed && GatherBuddy.AutoGather?.Enabled == true;
 
     [EzIPC]
     public string GetAutoGatherStatusText()
-        => GatherBuddy.AutoGather.AutoStatus;
+        => IsDisposed ? string.Empty : GatherBuddy.AutoGather?.AutoStatus ?? string.Empty;
 
     [EzIPC]
     public void SetAutoGatherEnabled(bool enabled)
-        => GatherBuddy.AutoGather.Enabled = enabled;
+    {
+        if (IsDisposed || GatherBuddy.AutoGather == null)
+        {
+            return;
+        }
+
+        GatherBuddy.AutoGather.Enabled = enabled;
+    }
 
     [EzIPC]
     public bool IsAutoGatherWaiting()
-        => GatherBuddy.AutoGather.Waiting;
-
+        => !IsDisposed && GatherBuddy.AutoGather?.Waiting == true;
     /// <summary> Names of all vendor buy lists, in display order. </summary>
     [EzIPC]
     public string[] VendorBuyListNames()
-        => GatherBuddy.VendorBuyListManager.Lists.Select(list => list.Name).ToArray();
+        => VendorBuyListManager.Lists.Select(list => list.Name).ToArray();
 
     /// <summary>
     /// Starts the vendor buy list with the given name (case-insensitive); an empty name starts the active list.
@@ -105,17 +125,17 @@ public sealed class GatherBuddyIpc : IDisposable
     {
         var manager = GatherBuddy.VendorBuyListManager;
         var list = string.IsNullOrWhiteSpace(listName)
-            ? manager.ActiveList
+            ? VendorBuyListManager.ActiveList
             : FindVendorBuyList(listName);
         return list == null
             ? VendorBuyListNotFound
-            : manager.GetPendingEntryCount(list);
+            : VendorBuyListManager.GetPendingEntryCount(list);
     }
 
     private static VendorBuyListDefinition? FindVendorBuyList(string listName)
     {
         var name = listName.Trim();
-        return GatherBuddy.VendorBuyListManager.Lists
+        return VendorBuyListManager.Lists
             .FirstOrDefault(l => string.Equals(l.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -386,6 +406,7 @@ public sealed class GatherBuddyIpc : IDisposable
         return true;
     }
 
+
     [EzIPCEvent]
     public Action AutoGatherWaiting;
 
@@ -396,6 +417,24 @@ public sealed class GatherBuddyIpc : IDisposable
 
     public void Dispose()
     {
-        // EzIPC disposal is handled in GatherBuddy.cs Dispose method
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        foreach (var token in _ipcTokens)
+        {
+            try
+            {
+                token.Dispose();
+            }
+            catch (Exception ex)
+            {
+                GatherBuddy.Log?.Error($"[GatherBuddyIpc] Error while unregistering IPC provider: {ex}");
+            }
+        }
+
+        AutoGatherWaiting = null!;
+        AutoGatherEnabledChanged = null!;
     }
 }

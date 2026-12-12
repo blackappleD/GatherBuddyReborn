@@ -1,6 +1,6 @@
-using System.Collections.Generic;
-using System.Linq;
 using GatherBuddy.Plugin;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 
 namespace GatherBuddy.Crafting;
 
@@ -65,7 +65,9 @@ public sealed class CraftingExecutionPlan
     public void RefreshForRetainerWithdrawal()
     {
         if (!_useRetainerCraftableAvailability)
+        {
             return;
+        }
 
         ApplyResolvedPlan(_planningSnapshot.CreatePlan(true));
     }
@@ -75,9 +77,11 @@ public sealed class CraftingExecutionPlan
 
     public Dictionary<uint, IngredientQualityDemand> BuildQualityTargetsForItems(IReadOnlyDictionary<uint, int> requestedItems)
     {
-        var targets = requestedItems.Keys.ToDictionary(
-            itemId => itemId,
-            itemId => IngredientDemands.GetValueOrDefault(itemId));
+        var targets = new Dictionary<uint, IngredientQualityDemand>(requestedItems.Count);
+        foreach (var itemId in requestedItems.Keys)
+        {
+            targets.Add(itemId, IngredientDemands.GetValueOrDefault(itemId));
+        }
 
         foreach (var (itemId, totalNeeded) in requestedItems)
         {
@@ -89,26 +93,27 @@ public sealed class CraftingExecutionPlan
             }
 
             if (target.Total > totalNeeded)
+            {
                 targets[itemId] = target.ConsumeUnknownQuality(target.Total - totalNeeded, out _);
+            }
         }
 
         return targets;
     }
 
+    [MemberNotNull(nameof(ResolvedPlan))]
     private void ApplyResolvedPlan(CraftingListPlan resolvedPlan)
     {
         Version++;
         ResolvedPlan = resolvedPlan;
-        Materials = new Dictionary<uint, int>(resolvedPlan.Materials);
-        Precrafts = new Dictionary<uint, int>(resolvedPlan.Precrafts);
-        RetainerConsumedCraftables = new Dictionary<uint, int>(resolvedPlan.RetainerConsumedCraftables);
-        IngredientDemands = new Dictionary<uint, IngredientQualityDemand>(resolvedPlan.IngredientDemands);
-        OriginalRecipes = resolvedPlan.OriginalRecipes
-            .Select(item => new CraftingListItem(item.RecipeId, item.Quantity)
-            {
-                IsOriginalRecipe = true,
-            })
-            .ToList();
+        Materials = [with(resolvedPlan.Materials)];
+        Precrafts = [with(resolvedPlan.Precrafts)];
+        RetainerConsumedCraftables = [with(resolvedPlan.RetainerConsumedCraftables)];
+        IngredientDemands = [with(resolvedPlan.IngredientDemands)];
+        OriginalRecipes = resolvedPlan.OriginalRecipes.ConvertAll(item => new CraftingListItem(item.RecipeId, item.Quantity)
+        {
+            IsOriginalRecipe = true,
+        });
         Queue = CraftingListQueueBuilder.CreateExpandedQueue(_planningSnapshot, resolvedPlan);
     }
 }

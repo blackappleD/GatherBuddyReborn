@@ -1,50 +1,56 @@
-using System.Collections.Generic;
-using System.Linq;
 using GatherBuddy.Interfaces;
 using GatherBuddy.Time;
+using System;
+using System.Collections.Generic;
 
 namespace GatherBuddy.GatherGroup;
 
 public static class GroupData
 {
+    private static TimedGroupNode.Config CreateNode(uint itemId, int hour, int durationHours)
+        => new()
+        {
+            Type = ObjectType.Gatherable,
+            ItemId = itemId,
+            StartMinute = (short)(hour * RealTime.MinutesPerHour),
+            EndMinute = (short)((hour + durationHours) * RealTime.MinutesPerHour % RealTime.MinutesPerDay),
+            Annotation = string.Empty,
+        };
+
+    private static TimedGroupNode.Config[] CreateDefaultNodes((uint, int)[] items)
+    {
+        var nodes = new TimedGroupNode.Config[items.Length * 2];
+        for (var i = 0; i < items.Length; i++)
+        {
+            nodes[i] = CreateNode(items[i].Item1, items[i].Item2, 2);
+            nodes[items.Length + i] = CreateNode(items[i].Item1, items[i].Item2 + 12, 2);
+        }
+
+        return nodes;
+    }
+
     private static TimedGroup.Config CreateDefaultGroup(string name, string description, params (uint, int)[] items)
         => new()
         {
-            Name        = name,
+            Name = name,
             Description = description,
-            Nodes = items.Concat(items.Select(i => (i.Item1, i.Item2 + 12)))
-                .Select(i => new TimedGroupNode.Config()
-                {
-                    Type        = ObjectType.Gatherable,
-                    ItemId      = i.Item1,
-                    StartMinute = (short)(i.Item2 * RealTime.MinutesPerHour),
-                    EndMinute   = (short)((i.Item2 + 2) * RealTime.MinutesPerHour % RealTime.MinutesPerDay),
-                    Annotation  = string.Empty,
-                }).ToArray(),
+            Nodes = CreateDefaultNodes(items),
         };
 
     private static TimedGroup.Config CreateEphemeralGroup(string name, string description, params (uint, int)[] items)
         => new()
         {
-            Name        = name,
+            Name = name,
             Description = description,
-            Nodes = items
-                .Select(i => new TimedGroupNode.Config()
-                {
-                    Type        = ObjectType.Gatherable,
-                    ItemId      = i.Item1,
-                    StartMinute = (short)(i.Item2 * RealTime.MinutesPerHour),
-                    EndMinute   = (short)((i.Item2 + 4) * RealTime.MinutesPerHour % RealTime.MinutesPerDay),
-                    Annotation  = string.Empty,
-                }).ToArray(),
+            Nodes = Array.ConvertAll(items, i => CreateNode(i.Item1, i.Item2, 4)),
         };
 
     private static TimedGroup.Config CreateDarkMatterGroup()
         => new()
         {
-            Name        = "darkmatter",
+            Name = "darkmatter",
             Description = "采集所有产出暗物质晶簇的采集点。",
-            Nodes = new (uint, short, short)[]
+            Nodes = Array.ConvertAll(new (uint, short, short)[]
             {
                 (215, 0, 80),
                 (250, 80, 103),
@@ -89,19 +95,19 @@ public static class GroupData
                 (218, 1260, 1320),
                 (225, 1320, 1380),
                 (227, 1380, 0),
-            }.Select(n => new TimedGroupNode.Config()
+            }, n => new TimedGroupNode.Config()
             {
-                Type           = ObjectType.Gatherable,
-                ItemId         = 10335,
-                StartMinute    = n.Item2,
-                EndMinute      = n.Item3,
-                Annotation     = string.Empty,
+                Type = ObjectType.Gatherable,
+                ItemId = 10335,
+                StartMinute = n.Item2,
+                EndMinute = n.Item3,
+                Annotation = string.Empty,
                 PreferLocation = n.Item1,
-            }).ToArray(),
+            }),
         };
 
     // @formatter:off
-    internal static readonly List<TimedGroup.Config> DefaultGroups = 
+    internal static readonly List<TimedGroup.Config> DefaultGroups =
     [
         CreateDefaultGroup("80***", "包含总督制作采集点。",                    (32954, 0), (32952, 2), (32955, 4), (32950, 6), (32951, 8), (32953, 10)),
         CreateDefaultGroup("80**",  "包含新伊修加德 / 唯美制作采集点。",   (30485, 0), (30486, 2), (29974, 4), (29970, 6), (29972, 8), (29976, 10)),

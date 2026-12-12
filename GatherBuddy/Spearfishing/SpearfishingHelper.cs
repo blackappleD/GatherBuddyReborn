@@ -1,11 +1,10 @@
-using System.Collections.Frozen;
-using System.Collections.Generic;
-using System.Linq;
 using Dalamud.Game.ClientState.Objects.Enums;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using GatherBuddy.Enums;
 using GatherBuddy.SeFunctions;
 using Lumina.Excel.Sheets;
+using System.Collections.Frozen;
+using System.Collections.Generic;
 using FishingSpot = GatherBuddy.Classes.FishingSpot;
 using SpearfishSize = GatherBuddy.Enums.SpearfishSize;
 
@@ -16,7 +15,7 @@ public partial class SpearfishingHelper
     public readonly Dictionary<uint, FishingSpot> SpearfishingSpots;
 
     private FishingSpot? _currentSpot;
-    private bool         _isOpen;
+    private bool _isOpen;
 
     public SpearfishingHelper(GameData gameData)
         : base("SpearfishingHelper", WindowFlags, true)
@@ -24,24 +23,33 @@ public partial class SpearfishingHelper
         var points = Dalamud.GameData.GetExcelSheet<GatheringPoint>();
 
         // We go through all fishing spots and correspond them to their gathering point base.
-        var baseNodes = gameData.FishingSpots.Values
-            .Where(fs => fs.Spearfishing)
-            .ToFrozenDictionary(fs => fs.SpearfishingSpotData!.Value.GatheringPointBase.RowId, fs => fs);
+        var spearfishingBases = new Dictionary<uint, FishingSpot>();
+        foreach (var fs in gameData.FishingSpots.Values)
+        {
+            if (fs.Spearfishing)
+            {
+                spearfishingBases.Add(fs.SpearfishingSpotData!.Value.GatheringPointBase.RowId, fs);
+            }
+        }
+
+        var baseNodes = spearfishingBases.ToFrozenDictionary();
 
         // Now we correspond all gathering nodes to their associated fishing spot.
-        SpearfishingSpots = new Dictionary<uint, FishingSpot>(baseNodes.Count);
+        SpearfishingSpots = [with(baseNodes.Count)];
         foreach (var point in points)
         {
             if (!baseNodes.TryGetValue(point.GatheringPointBase.RowId, out var node))
+            {
                 continue;
+            }
 
             SpearfishingSpots.Add(point.RowId, node);
         }
 
-        IsOpen              = GatherBuddy.Config.ShowSpearfishHelper;
-        RespectCloseHotkey  = false;
+        IsOpen = GatherBuddy.Config.ShowSpearfishHelper;
+        RespectCloseHotkey = false;
         DisableWindowSounds = true;
-        Namespace           = "SpearfishingHelper";
+        Namespace = "SpearfishingHelper";
     }
 
     // We should always have to target a spearfishing spot when opening the window.
@@ -49,10 +57,14 @@ public partial class SpearfishingHelper
     private FishingSpot? GetTargetFishingSpot()
     {
         if (Dalamud.Targets.Target == null)
+        {
             return null;
+        }
 
         if (Dalamud.Targets.Target.ObjectKind != ObjectKind.GatheringPoint)
+        {
             return null;
+        }
 
         var id = Dalamud.Targets.Target.BaseId;
         return SpearfishingSpots.GetValueOrDefault(id);
@@ -65,11 +77,20 @@ public partial class SpearfishingHelper
         const string unknown = "未知鱼类";
 
         if (spot == null)
+        {
             return unknown;
+        }
 
-        var fishes = spot.Items.Where(f =>
-                (f.Speed == info.SpearfishSpeed || f.Speed == SpearfishSpeed.Unknown)
-             && (f.Size == info.SpearfishSize || f.Size == SpearfishSize.None));
-        return fishes.Any() ? string.Join("\n", fishes.Select(f => f.Name[GatherBuddy.Language])) : unknown;
+        var names = new List<string>();
+        foreach (var f in spot.Items)
+        {
+            if ((f.Speed == info.SpearfishSpeed || f.Speed == SpearfishSpeed.Unknown)
+             && (f.Size == info.SpearfishSize || f.Size == SpearfishSize.None))
+            {
+                names.Add(f.Name[GatherBuddy.Language]);
+            }
+        }
+
+        return names.Count > 0 ? string.Join("\n", names) : unknown;
     }
 }

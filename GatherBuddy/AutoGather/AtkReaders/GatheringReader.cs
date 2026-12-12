@@ -1,9 +1,7 @@
-using System;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using GatherBuddy.Automation;
 using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Linq;
-using GatherBuddy.Automation;
-using FFXIVClientStructs.FFXIV.Component.GUI;
 using System.Collections.Immutable;
 
 namespace GatherBuddy.AutoGather.AtkReaders;
@@ -12,7 +10,14 @@ public unsafe class GatheringReader : AtkReader
 {
     public GatheringReader(AtkUnitBase* addon) : base(addon)
     {
-        ItemSlots = [.. ItemSlotReaders.Select((slot, i) => new ItemSlot(i, slot, ItemSlotFlags, GatherChances, ItemLevel))];
+        var builder = ImmutableArray.CreateBuilder<ItemSlot>();
+        var i = 0;
+        foreach (var slot in ItemSlotReaders)
+        {
+            builder.Add(new ItemSlot(i++, slot, ItemSlotFlags, GatherChances, ItemLevel));
+        }
+
+        ItemSlots = builder.ToImmutable();
     }
 
     private uint GatherChancesRaw1
@@ -22,7 +27,7 @@ public unsafe class GatheringReader : AtkReader
         => ReadUInt(2).GetValueOrDefault();
 
     private uint GatherChances
-        => (GatherChancesRaw1 != 0 && GatherChancesRaw1 != 0xFFFFFFFF ? BinaryPrimitives.ReverseEndianness(GatherChancesRaw1) : BinaryPrimitives.ReverseEndianness(GatherChancesRaw2));
+        => GatherChancesRaw1 != 0 && GatherChancesRaw1 != 0xFFFFFFFF ? BinaryPrimitives.ReverseEndianness(GatherChancesRaw1) : BinaryPrimitives.ReverseEndianness(GatherChancesRaw2);
 
     private uint ItemLevelRaw1
         => ReadUInt(3).GetValueOrDefault();
@@ -31,7 +36,7 @@ public unsafe class GatheringReader : AtkReader
         => ReadUInt(4).GetValueOrDefault();
 
     private uint ItemLevel
-        => (ItemLevelRaw1 != 0 && ItemLevelRaw1 != 0xFFFFFFFF ? BinaryPrimitives.ReverseEndianness(ItemLevelRaw1) : BinaryPrimitives.ReverseEndianness(ItemLevelRaw2));
+        => ItemLevelRaw1 != 0 && ItemLevelRaw1 != 0xFFFFFFFF ? BinaryPrimitives.ReverseEndianness(ItemLevelRaw1) : BinaryPrimitives.ReverseEndianness(ItemLevelRaw2);
 
     private IEnumerable<ItemSlotReader> ItemSlotReaders
         => Loop<ItemSlotReader>(5, 11, 8);
@@ -63,5 +68,18 @@ public unsafe class GatheringReader : AtkReader
         => IntegrityRemaining != IntegrityMax;
 
     public bool HasUnhidden
-        => ItemSlots.Any(i => !i.IsEmpty && i.IsHidden);
+    {
+        get
+        {
+            foreach (var i in ItemSlots)
+            {
+                if (!i.IsEmpty && i.IsHidden)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
 }

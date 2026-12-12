@@ -1,18 +1,15 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
 using GatherBuddy.Automation;
-using GatherBuddy.AutoGather.Collectables.Data;
 using GatherBuddy.Config;
 using GatherBuddy.Helpers;
 using GatherBuddy.Plugin;
 using GatherBuddy.Vulcan.Vendors;
+using System;
+using System.Collections.Generic;
 
 namespace GatherBuddy.AutoGather.Collectables;
 
-enum CollectableState
+internal enum CollectableState
 {
     Idle,
     CheckingInventory,
@@ -157,7 +154,9 @@ public unsafe class CollectableManager : IDisposable
     public void Stop()
     {
         if (!IsRunning && _state == CollectableState.Idle)
+        {
             return;
+        }
 
         GatherBuddy.Log.Information("[收藏品管理器] 正在停止收藏品交付");
         CleanupCurrentRun(stopActivePurchaseList: true);
@@ -167,7 +166,9 @@ public unsafe class CollectableManager : IDisposable
     public void ClearStatus()
     {
         if (!IsRunning)
+        {
             StatusText = "空闲";
+        }
     }
 
     private void OnUpdate(IFramework framework)
@@ -175,55 +176,57 @@ public unsafe class CollectableManager : IDisposable
         try
         {
             if (!IsRunning)
+            {
                 return;
+            }
 
             switch (_state)
             {
                 case CollectableState.CheckingInventory:
-                    CheckInventory();
-                    break;
+                CheckInventory();
+                break;
                 case CollectableState.NavigatingToTurnInNpc:
-                    UpdateTurnInNavigation();
-                    break;
+                UpdateTurnInNavigation();
+                break;
                 case CollectableState.OpeningTurnInWindow:
-                    OpenTurnInWindow();
-                    break;
+                OpenTurnInWindow();
+                break;
                 case CollectableState.SelectingJob:
-                    SelectJob();
-                    break;
+                SelectJob();
+                break;
                 case CollectableState.SelectingItem:
-                    SelectItem();
-                    break;
+                SelectItem();
+                break;
                 case CollectableState.SubmittingItem:
-                    SubmitItem();
-                    break;
+                SubmitItem();
+                break;
                 case CollectableState.CheckingOvercapDialog:
-                    CheckOvercapDialog();
-                    break;
+                CheckOvercapDialog();
+                break;
                 case CollectableState.WaitingForSubmit:
-                    WaitForSubmit();
-                    break;
+                WaitForSubmit();
+                break;
                 case CollectableState.CheckingForMore:
-                    CheckForMore();
-                    break;
+                CheckForMore();
+                break;
                 case CollectableState.ClosingTurnInWindow:
-                    CloseTurnInWindow();
-                    break;
+                CloseTurnInWindow();
+                break;
                 case CollectableState.StartingPurchaseList:
-                    StartPurchaseList();
-                    break;
+                StartPurchaseList();
+                break;
                 case CollectableState.WaitingForPurchaseList:
-                    WaitForPurchaseList();
-                    break;
+                WaitForPurchaseList();
+                break;
                 case CollectableState.ReturningHome:
-                    ReturnHome();
-                    break;
+                ReturnHome();
+                break;
                 case CollectableState.Completed:
-                    Complete();
-                    break;
+                Complete();
+                break;
                 case CollectableState.Error:
-                    HandleError();
-                    break;
+                HandleError();
+                break;
             }
         }
         catch (Exception ex)
@@ -292,7 +295,9 @@ public unsafe class CollectableManager : IDisposable
         }
 
         if (!GatherBuddy.VendorNavigator.IsReadyToPurchase)
+        {
             return;
+        }
 
         _stateStartTime = DateTime.UtcNow;
         _lastAction = DateTime.MinValue;
@@ -308,7 +313,7 @@ public unsafe class CollectableManager : IDisposable
             return;
         }
 
-        if (_windowHandler.IsReady)
+        if (CollectableWindowHandler.IsReady)
         {
             _stateStartTime = DateTime.UtcNow;
             _lastAction = DateTime.MinValue;
@@ -317,8 +322,10 @@ public unsafe class CollectableManager : IDisposable
             return;
         }
 
-        if ((DateTime.UtcNow - _lastAction) < _actionDelay)
+        if (DateTime.UtcNow - _lastAction < _actionDelay)
+        {
             return;
+        }
 
         if (VendorInteractionHelper.TryClickTalk())
         {
@@ -344,14 +351,18 @@ public unsafe class CollectableManager : IDisposable
             return;
         }
 
-        if ((DateTime.UtcNow - _stateStartTime) > TimeSpan.FromSeconds(15))
+        if (DateTime.UtcNow - _stateStartTime > TimeSpan.FromSeconds(15))
+        {
             Fail($"打开 {_turnInVendor.Name} 的收藏品菜单超时。");
+        }
     }
 
     private void SelectJob()
     {
-        if ((DateTime.UtcNow - _lastAction) < _actionDelay)
+        if (DateTime.UtcNow - _lastAction < _actionDelay)
+        {
             return;
+        }
 
         if (_turnInQueue.Count == 0)
         {
@@ -374,8 +385,10 @@ public unsafe class CollectableManager : IDisposable
 
     private void SelectItem()
     {
-        if ((DateTime.UtcNow - _lastAction) < _actionDelay)
+        if (DateTime.UtcNow - _lastAction < _actionDelay)
+        {
             return;
+        }
 
         var next = _turnInQueue.Peek();
         if (_currentItemId != next.ItemId)
@@ -392,8 +405,10 @@ public unsafe class CollectableManager : IDisposable
 
     private void SubmitItem()
     {
-        if ((DateTime.UtcNow - _lastAction) < _actionDelay)
+        if (DateTime.UtcNow - _lastAction < _actionDelay)
+        {
             return;
+        }
 
         var next = _turnInQueue.Peek();
         StatusText = $"正在交付 {next.ItemName}。";
@@ -432,14 +447,18 @@ public unsafe class CollectableManager : IDisposable
             return;
         }
 
-        if ((DateTime.UtcNow - _stateStartTime) > TimeSpan.FromMilliseconds(500))
+        if (DateTime.UtcNow - _stateStartTime > TimeSpan.FromMilliseconds(500))
+        {
             _state = CollectableState.WaitingForSubmit;
+        }
     }
 
     private void WaitForSubmit()
     {
-        if ((DateTime.UtcNow - _lastAction) < _actionDelay)
+        if (DateTime.UtcNow - _lastAction < _actionDelay)
+        {
             return;
+        }
 
         if (_turnInQueue.Count == 0)
         {
@@ -450,7 +469,16 @@ public unsafe class CollectableManager : IDisposable
         var current = _turnInQueue.Dequeue();
         var remainingCount = current.Count - 1;
         if (remainingCount > 0)
-            _turnInQueue = new Queue<CollectableTurnInItem>(new[] { current with { Count = remainingCount } }.Concat(_turnInQueue));
+        {
+            var requeued = new Queue<CollectableTurnInItem>(_turnInQueue.Count + 1);
+            requeued.Enqueue(current with { Count = remainingCount });
+            foreach (var queued in _turnInQueue)
+            {
+                requeued.Enqueue(queued);
+            }
+
+            _turnInQueue = requeued;
+        }
 
         _purchaseAttemptedForOvercap = false;
         _lastOvercapPurchaseHitScripReserveLimit = false;
@@ -462,8 +490,10 @@ public unsafe class CollectableManager : IDisposable
 
     private void CheckForMore()
     {
-        if ((DateTime.UtcNow - _lastAction) < _actionDelay)
+        if (DateTime.UtcNow - _lastAction < _actionDelay)
+        {
             return;
+        }
 
         if (_turnInQueue.Count > 0)
         {
@@ -490,7 +520,7 @@ public unsafe class CollectableManager : IDisposable
 
     private void CloseTurnInWindow()
     {
-        if (!_windowHandler.IsReady)
+        if (!CollectableWindowHandler.IsReady)
         {
             var nextState = _nextStateAfterWindowClose;
             var nextStatus = _statusAfterWindowClose;
@@ -499,19 +529,24 @@ public unsafe class CollectableManager : IDisposable
             _stateStartTime = DateTime.UtcNow;
             _lastAction = DateTime.MinValue;
             if (!string.IsNullOrWhiteSpace(nextStatus))
+            {
                 StatusText = nextStatus;
+            }
+
             _state = nextState;
             return;
         }
 
-        if ((DateTime.UtcNow - _lastAction) >= _actionDelay)
+        if (DateTime.UtcNow - _lastAction >= _actionDelay)
         {
             _windowHandler.CloseWindow();
             _lastAction = DateTime.UtcNow;
         }
 
-        if ((DateTime.UtcNow - _stateStartTime) > TimeSpan.FromSeconds(10))
+        if (DateTime.UtcNow - _stateStartTime > TimeSpan.FromSeconds(10))
+        {
             Fail("关闭收藏品交付窗口超时。");
+        }
     }
 
     private void StartPurchaseList()
@@ -522,9 +557,14 @@ public unsafe class CollectableManager : IDisposable
             if (_pendingPurchaseListIds.Count == 0)
             {
                 if (_overcapInterrupted)
+                {
                     DisableAutoTurnInAndFail("收藏品交付时达到工票上限，但未配置收藏品购买列表。");
+                }
                 else
+                {
                     BeginCompletionFlow();
+                }
+
                 return;
             }
 
@@ -535,75 +575,90 @@ public unsafe class CollectableManager : IDisposable
         if (purchaseListId == Guid.Empty)
         {
             if (_overcapInterrupted)
+            {
                 DisableAutoTurnInAndFail("收藏品交付时达到工票上限，但未配置收藏品购买列表。");
+            }
             else
+            {
                 BeginCompletionFlow();
+            }
+
             return;
         }
 
         var startResult = GatherBuddy.VendorBuyListManager.Start(purchaseListId, GetPurchaseConstraints());
         if (!string.IsNullOrWhiteSpace(GatherBuddy.VendorBuyListManager.StatusText))
+        {
             StatusText = GatherBuddy.VendorBuyListManager.StatusText;
+        }
 
         switch (startResult)
         {
             case VendorBuyListManager.StartResult.Started:
             case VendorBuyListManager.StartResult.AlreadyRunning:
             case VendorBuyListManager.StartResult.WaitingForPreviousInteraction:
-                if (_overcapInterrupted)
-                    _purchaseAttemptedForOvercap = true;
+            if (_overcapInterrupted)
+            {
+                _purchaseAttemptedForOvercap = true;
+            }
 
-                if (GatherBuddy.VendorBuyListManager.IsBusy)
-                {
-                    _stateStartTime = DateTime.UtcNow;
-                    _state = CollectableState.WaitingForPurchaseList;
-                    return;
-                }
-
-                HandlePurchaseListCompletion();
+            if (GatherBuddy.VendorBuyListManager.IsBusy)
+            {
+                _stateStartTime = DateTime.UtcNow;
+                _state = CollectableState.WaitingForPurchaseList;
                 return;
+            }
+
+            HandlePurchaseListCompletion();
+            return;
             case VendorBuyListManager.StartResult.VendorDataLoading:
             case VendorBuyListManager.StartResult.LocationDataLoading:
             case VendorBuyListManager.StartResult.AnotherPurchaseRunning:
-                return;
+            return;
             case VendorBuyListManager.StartResult.AutomationUnavailable:
-                if (_overcapInterrupted)
-                {
-                    DisableAutoTurnInAndFail("收藏品交付时达到工票上限，但供应商自动化不可用，因为 Allagan Tools 和 Allagan Item Search 均未安装或启用。");
-                    return;
-                }
-                _activePurchaseListId = null;
-                AdvancePurchaseListsOrComplete();
+            if (_overcapInterrupted)
+            {
+                DisableAutoTurnInAndFail("收藏品交付时达到工票上限，但供应商自动化不可用，因为 Allagan Tools 和 Allagan Item Search 均未安装或启用。");
                 return;
+            }
+            _activePurchaseListId = null;
+            AdvancePurchaseListsOrComplete();
+            return;
             case VendorBuyListManager.StartResult.Empty:
             case VendorBuyListManager.StartResult.NoPendingEntries:
-                if (_overcapInterrupted)
-                {
-                    DisableAutoTurnInAndFail($"收藏品交付时达到工票上限，但购买列表 '{GetPurchaseListName(purchaseListId)}' 没有待处理的物品。");
-                    return;
-                }
+            if (_overcapInterrupted)
+            {
+                DisableAutoTurnInAndFail($"收藏品交付时达到工票上限，但购买列表 '{GetPurchaseListName(purchaseListId)}' 没有待处理的物品。");
+                return;
+            }
+            _activePurchaseListId = null;
+            AdvancePurchaseListsOrComplete();
+            return;
+            case VendorBuyListManager.StartResult.NoList:
+            if (_overcapInterrupted)
+            {
+                DisableAutoTurnInAndFail("配置的收藏品购买列表不可用。");
+            }
+            else
+            {
                 _activePurchaseListId = null;
                 AdvancePurchaseListsOrComplete();
-                return;
-            case VendorBuyListManager.StartResult.NoList:
-                if (_overcapInterrupted)
-                    DisableAutoTurnInAndFail("配置的收藏品购买列表不可用。");
-                else
-                {
-                    _activePurchaseListId = null;
-                    AdvancePurchaseListsOrComplete();
-                }
-                return;
+            }
+            return;
         }
     }
 
     private void WaitForPurchaseList()
     {
         if (!string.IsNullOrWhiteSpace(GatherBuddy.VendorBuyListManager.StatusText))
+        {
             StatusText = GatherBuddy.VendorBuyListManager.StatusText;
+        }
 
         if (GatherBuddy.VendorBuyListManager.IsBusy)
+        {
             return;
+        }
 
         HandlePurchaseListCompletion();
     }
@@ -630,12 +685,16 @@ public unsafe class CollectableManager : IDisposable
         if (!_homeReturnStarted)
         {
             if (Lifestream.Enabled && Lifestream.IsBusy())
+            {
                 return;
+            }
 
             if (!HomeNavigationHelper.TryStartReturnHome(out var error))
             {
                 if (!string.IsNullOrWhiteSpace(error))
+                {
                     GatherBuddy.Log.Warning($"[收藏品管理器] {error}");
+                }
 
                 _completionMessage = string.IsNullOrWhiteSpace(error)
                     ? "收藏品交付完成。"
@@ -651,7 +710,9 @@ public unsafe class CollectableManager : IDisposable
         }
 
         if (!HomeNavigationHelper.IsReturnComplete())
+        {
             return;
+        }
 
         _completionMessage = "收藏品交付完成。";
         _state = CollectableState.Completed;
@@ -712,7 +773,9 @@ public unsafe class CollectableManager : IDisposable
         }
 
         if (shouldSave)
+        {
             _config.Save();
+        }
 
         Communicator.PrintError($"[GatherBuddyReborn] {hardFailMessage}");
         Fail(hardFailMessage);
@@ -720,7 +783,7 @@ public unsafe class CollectableManager : IDisposable
 
     private void TransitionAfterClosingTurnInWindow(CollectableState nextState, string nextStatus)
     {
-        if (!_windowHandler.IsReady)
+        if (!CollectableWindowHandler.IsReady)
         {
             _stateStartTime = DateTime.UtcNow;
             _lastAction = DateTime.MinValue;
@@ -741,10 +804,14 @@ public unsafe class CollectableManager : IDisposable
     {
         _framework.Update -= OnUpdate;
         if (_turnInVendor != null)
+        {
             VendorInteractionHelper.ResetShopSelectionState(_turnInVendor);
+        }
 
-        if (_windowHandler.IsReady)
+        if (CollectableWindowHandler.IsReady)
+        {
             _windowHandler.CloseWindow();
+        }
 
         if (stopActivePurchaseList
          && _activePurchaseListId.HasValue
@@ -796,9 +863,13 @@ public unsafe class CollectableManager : IDisposable
         foreach (var item in items)
         {
             if (IsGatheringCollectable(item))
+            {
                 _runContainsGatheringCollectables = true;
+            }
             else
+            {
                 _runContainsCraftingCollectables = true;
+            }
         }
     }
 
@@ -806,7 +877,9 @@ public unsafe class CollectableManager : IDisposable
     {
         _pendingPurchaseListIds.Clear();
         foreach (var purchaseListId in GetConfiguredPurchaseListIds(_overcapInterrupted))
+        {
             _pendingPurchaseListIds.Enqueue(purchaseListId);
+        }
     }
 
     private List<Guid> GetConfiguredPurchaseListIds(bool prioritizeCurrentTurnInType)
@@ -816,24 +889,29 @@ public unsafe class CollectableManager : IDisposable
         switch (CurrentRunSource)
         {
             case CollectableRunSource.AutoGather:
-                AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.GatheringPurchaseListId);
-                break;
+            AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.GatheringPurchaseListId);
+            break;
             case CollectableRunSource.VulcanQueue:
-                AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.CraftingPurchaseListId);
-                break;
+            AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.CraftingPurchaseListId);
+            break;
             default:
-                if (prioritizeCurrentTurnInType && TryGetCurrentTurnInPurchaseListId(out var currentPurchaseListId))
-                {
-                    AddPurchaseListIdIfConfigured(purchaseListIds, currentPurchaseListId);
-                    break;
-                }
-
-                if (_runContainsGatheringCollectables)
-                    AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.GatheringPurchaseListId);
-
-                if (_runContainsCraftingCollectables)
-                    AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.CraftingPurchaseListId);
+            if (prioritizeCurrentTurnInType && TryGetCurrentTurnInPurchaseListId(out var currentPurchaseListId))
+            {
+                AddPurchaseListIdIfConfigured(purchaseListIds, currentPurchaseListId);
                 break;
+            }
+
+            if (_runContainsGatheringCollectables)
+            {
+                AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.GatheringPurchaseListId);
+            }
+
+            if (_runContainsCraftingCollectables)
+            {
+                AddPurchaseListIdIfConfigured(purchaseListIds, _config.CollectableConfig.CraftingPurchaseListId);
+            }
+
+            break;
         }
 
         return purchaseListIds;
@@ -857,7 +935,9 @@ public unsafe class CollectableManager : IDisposable
     {
         purchaseListId = Guid.Empty;
         if (_turnInQueue.Count == 0)
+        {
             return false;
+        }
 
         var currentTurnInItem = _turnInQueue.Peek();
         purchaseListId = IsGatheringCollectable(currentTurnInItem)
@@ -869,14 +949,16 @@ public unsafe class CollectableManager : IDisposable
     private static void AddPurchaseListIdIfConfigured(ICollection<Guid> purchaseListIds, Guid purchaseListId)
     {
         if (purchaseListId != Guid.Empty && !purchaseListIds.Contains(purchaseListId))
+        {
             purchaseListIds.Add(purchaseListId);
+        }
     }
 
     private static bool IsGatheringCollectable(CollectableTurnInItem item)
         => item.JobId >= 8;
 
-    private string GetPurchaseListName(Guid purchaseListId)
-        => GatherBuddy.VendorBuyListManager.Lists.FirstOrDefault(list => list.Id == purchaseListId)?.Name ?? purchaseListId.ToString();
+    private static string GetPurchaseListName(Guid purchaseListId)
+        => VendorBuyListManager.GetList(purchaseListId)?.Name ?? purchaseListId.ToString();
 
     private static string DescribeSource(CollectableRunSource source)
         => source switch

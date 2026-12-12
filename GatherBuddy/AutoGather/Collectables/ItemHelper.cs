@@ -1,11 +1,8 @@
 using Dalamud.Game.Inventory;
 using FFXIVClientStructs.FFXIV.Client.Game;
-using GatherBuddy.Plugin;
 using Lumina.Excel.Sheets;
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.Linq;
 
 namespace GatherBuddy.AutoGather.Collectables;
 
@@ -20,13 +17,13 @@ public static class ItemHelper
         ];
 
         var inventoryItems = new List<GameInventoryItem>(140);
-        for (int i = 0; i < inventoriesToFetch.Length; i++)
+        for (var i = 0; i < inventoriesToFetch.Length; i++)
         {
             inventoryItems.AddRange(Dalamud.GameInventory.GetInventoryItems(inventoriesToFetch[i]));
         }
         return inventoryItems;
     }
-    
+
 
     private static readonly InventoryType[] InventoryAndArmoryTypes =
     [
@@ -52,10 +49,13 @@ public static class ItemHelper
             if (inventoryManager != null)
             {
                 var baseItemId = itemId >= 1_000_000 ? itemId - 1_000_000 : itemId;
-                var total      = CountItemInContainers(inventoryManager, baseItemId, InventoryAndArmoryTypes);
+                var count = CountItemInContainers(inventoryManager, baseItemId, InventoryAndArmoryTypes);
                 if (includeEquipped)
-                    total += CountItemInContainers(inventoryManager, baseItemId, [InventoryType.EquippedItems]);
-                return total;
+                {
+                    count += CountItemInContainers(inventoryManager, baseItemId, [InventoryType.EquippedItems]);
+                }
+
+                return count;
             }
 
             LogInventoryManagerFallback($"[物品助手] 计数物品 {itemId} 时 InventoryManager 不可用，回退到仅背包计数");
@@ -65,9 +65,16 @@ public static class ItemHelper
             LogInventoryManagerFallback($"[物品助手] 用 InventoryManager 计数物品 {itemId} 失败: {ex.Message}");
         }
 
-        return GetCurrentInventoryItems()
-            .Where(item => item.BaseItemId == itemId)
-            .Sum(item => (int)item.Quantity);
+        var total = 0;
+        foreach (var item in GetCurrentInventoryItems())
+        {
+            if (item.BaseItemId == itemId)
+            {
+                total = checked(total + (int)item.Quantity);
+            }
+        }
+
+        return total;
     }
 
     private static unsafe int CountItemInContainers(InventoryManager* inventoryManager, uint baseItemId, ReadOnlySpan<InventoryType> types)
@@ -96,14 +103,16 @@ public static class ItemHelper
 
     public static List<Item> GetLuminaItemsFromInventory()
     {
-        List<Item> luminaItems = new List<Item>();
+        var luminaItems = new List<Item>();
         var inventoryItems = GetCurrentInventoryItems();
-    
+        var itemSheet = Dalamud.GameData.GetExcelSheet<Item>();
+
         foreach (var invItem in inventoryItems)
         {
-            var luminaItem = Dalamud.GameData.GetExcelSheet<Item>().FirstOrDefault(i => i.RowId == invItem.BaseItemId);
-            if (luminaItem.RowId != 0)
+            if (itemSheet.TryGetRow(invItem.BaseItemId, out var luminaItem) && luminaItem.RowId != 0)
+            {
                 luminaItems.Add(luminaItem);
+            }
         }
         return luminaItems;
     }
@@ -111,7 +120,9 @@ public static class ItemHelper
     private static void LogInventoryManagerFallback(string message)
     {
         if ((DateTime.UtcNow - _lastInventoryManagerFallbackLogTime).TotalSeconds < 5)
+        {
             return;
+        }
 
         _lastInventoryManagerFallbackLogTime = DateTime.UtcNow;
         GatherBuddy.Log.Debug(message);

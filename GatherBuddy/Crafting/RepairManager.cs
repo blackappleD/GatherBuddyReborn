@@ -1,15 +1,14 @@
-using System;
-using System.Linq;
-using System.Numerics;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.Types;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI;
-using Lumina.Excel.Sheets;
-using Dalamud.Game.ClientState.Objects.Types;
-using Dalamud.Game.ClientState.Objects.Enums;
 using GatherBuddy.Automation;
 using GatherBuddy.Utilities;
+using Lumina.Excel.Sheets;
+using System;
+using System.Numerics;
 
 namespace GatherBuddy.Crafting;
 
@@ -17,7 +16,7 @@ public static unsafe class RepairManager
 {
     public static int GetMinEquippedPercent()
     {
-        ushort ret = ushort.MaxValue;
+        var ret = ushort.MaxValue;
         var equipment = InventoryManager.Instance()->GetInventoryContainer(InventoryType.EquippedItems);
         for (var i = 0; i < equipment->Size; i++)
         {
@@ -25,7 +24,9 @@ public static unsafe class RepairManager
             if (item != null && item->ItemId > 0)
             {
                 if (item->Condition < ret)
+                {
                     ret = item->Condition;
+                }
             }
         }
         return (int)Math.Ceiling((double)ret / 300);
@@ -52,18 +53,24 @@ public static unsafe class RepairManager
     {
         var itemSheet = Dalamud.GameData.Excel.GetSheet<Item>();
         if (itemSheet == null || !itemSheet.TryGetRow(itemId, out var item))
+        {
             return false;
+        }
 
         if (item.ClassJobRepair.RowId > 0)
         {
             var repairItem = item.ItemRepair.Value.Item;
 
             if (!HasDarkMatterOrBetter(repairItem.RowId))
+            {
                 return false;
+            }
 
             var jobLevel = PlayerState.Instance()->ClassJobLevels[item.ClassJobRepair.Value.ExpArrayIndex];
             if (Math.Max(item.LevelEquip - 10, 1) <= jobLevel)
+            {
                 return true;
+            }
         }
 
         return false;
@@ -73,15 +80,21 @@ public static unsafe class RepairManager
     {
         var repairResources = Dalamud.GameData.Excel.GetSheet<ItemRepairResource>();
         if (repairResources == null)
+        {
             return false;
+        }
 
         foreach (var dm in repairResources)
         {
             if (dm.Item.RowId < darkMatterID)
+            {
                 continue;
+            }
 
             if (InventoryManager.Instance()->GetInventoryItemCount(dm.Item.RowId) > 0)
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -91,16 +104,23 @@ public static unsafe class RepairManager
         npc = null;
         if (Dalamud.Objects.LocalPlayer != null)
         {
-            foreach (var obj in Dalamud.Objects.Where(x => x.ObjectKind == ObjectKind.EventNpc))
+            foreach (var obj in Dalamud.Objects)
             {
+                if (obj.ObjectKind != ObjectKind.EventNpc)
+                {
+                    continue;
+                }
+
                 var enpcsheet = Dalamud.GameData.Excel.GetSheet<ENpcBase>();
                 if (enpcsheet != null && enpcsheet.TryGetRow(obj.BaseId, out var enpc))
                 {
-                    if (enpc.ENpcData.Any(x => x.RowId == 720915))
+                    if (FindRepairDataIndex(enpc) >= 0)
                     {
                         var npcDistance = Vector3.Distance(obj.Position, Dalamud.Objects.LocalPlayer.Position);
                         if (npcDistance > 7)
+                        {
                             continue;
+                        }
 
                         npc = obj;
                         return true;
@@ -120,7 +140,7 @@ public static unsafe class RepairManager
             var item = equipment->GetInventorySlot(i);
             if (item != null && item->ItemId > 0)
             {
-                double actualCond = Math.Round(item->Condition / (float)300, 2);
+                var actualCond = Math.Round(item->Condition / (float)300, 2);
                 if (actualCond < 100)
                 {
                     var itemSheet = Dalamud.GameData.Excel.GetSheet<Item>();
@@ -171,7 +191,7 @@ public static unsafe class RepairManager
 
     public static bool InteractWithRepairNPC()
     {
-        if (RepairNPCNearby(out IGameObject? npc) && npc != null)
+        if (RepairNPCNearby(out var npc) && npc != null)
         {
             TargetSystem.Instance()->OpenObjectInteraction((FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)npc.Address);
             if (GenericHelpers.TryGetAddonByName<AddonSelectIconString>("SelectIconString", out var addonSelectIconString))
@@ -179,9 +199,7 @@ public static unsafe class RepairManager
                 var enpcsheet = Dalamud.GameData.Excel.GetSheet<ENpcBase>();
                 if (enpcsheet != null && enpcsheet.TryGetRow(npc.BaseId, out var enpc))
                 {
-                    var repairDataList = enpc.ENpcData.ToList();
-                    var repairData = repairDataList.FirstOrDefault(x => x.RowId == 720915);
-                    var index = repairDataList.IndexOf(repairData);
+                    var index = FindRepairDataIndex(enpc);
                     Callback.Fire(&addonSelectIconString->AtkUnitBase, true, index);
                 }
             }
@@ -197,5 +215,18 @@ public static unsafe class RepairManager
     public static bool NeedsRepair(int repairThreshold = 10)
     {
         return GetMinEquippedPercent() < repairThreshold;
+    }
+
+    private static int FindRepairDataIndex(ENpcBase enpc)
+    {
+        for (var i = 0; i < enpc.ENpcData.Count; i++)
+        {
+            if (enpc.ENpcData[i].RowId == 720915)
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 }

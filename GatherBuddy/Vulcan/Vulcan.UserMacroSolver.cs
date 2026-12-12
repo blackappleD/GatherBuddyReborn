@@ -1,9 +1,7 @@
+using GatherBuddy.Crafting;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
-using GatherBuddy.Crafting;
 
 namespace GatherBuddy.Vulcan;
 
@@ -19,20 +17,20 @@ public class UserMacroSolverDefinition : ISolverDefinition
     public IEnumerable<ISolverDefinition.Desc> Flavors(CraftState craft)
     {
         var selectedMacroId = CraftingGameInterop.GetSelectedMacro();
-        
+
         if (!string.IsNullOrEmpty(selectedMacroId))
         {
             var selectedMacro = _macroLibrary.GetMacroByStringId(selectedMacroId);
             if (selectedMacro != null)
             {
-                var statsOk = selectedMacro.MinCraftsmanship <= craft.StatCraftsmanship 
-                           && selectedMacro.MinControl <= craft.StatControl 
+                var statsOk = selectedMacro.MinCraftsmanship <= craft.StatCraftsmanship
+                           && selectedMacro.MinControl <= craft.StatControl
                            && selectedMacro.MinCP <= craft.StatCP;
-                
+
                 var flavorId = selectedMacro.Id.GetHashCode();
                 var priority = statsOk ? 100 : 95;
                 var warningMsg = statsOk ? "" : "属性不满足该宏的最低要求";
-                
+
                 GatherBuddy.Log.Debug($"[UserMacroSolver] 为配方 {craft.RecipeId} 使用选中的宏 '{selectedMacro.Name}'");
                 yield return new(this, flavorId, priority, $"用户宏: {selectedMacro.Name}", warningMsg);
                 yield break;
@@ -42,9 +40,9 @@ public class UserMacroSolverDefinition : ISolverDefinition
                 GatherBuddy.Log.Warning($"[UserMacroSolver] 找不到选中的宏 '{selectedMacroId}'");
             }
         }
-        
+
         var macros = _macroLibrary.GetMacrosForRecipe(craft.RecipeId);
-        
+
         if (macros.Count == 0)
         {
             yield break;
@@ -52,14 +50,14 @@ public class UserMacroSolverDefinition : ISolverDefinition
 
         foreach (var macro in macros)
         {
-            var statsOk = macro.MinCraftsmanship <= craft.StatCraftsmanship 
-                       && macro.MinControl <= craft.StatControl 
+            var statsOk = macro.MinCraftsmanship <= craft.StatCraftsmanship
+                       && macro.MinControl <= craft.StatControl
                        && macro.MinCP <= craft.StatCP;
-            
+
             var flavorId = macro.Id.GetHashCode();
             var priority = statsOk ? 90 : 10;
             var warningMsg = statsOk ? "" : "属性不满足该宏的最低要求";
-            
+
             yield return new(this, flavorId, priority, $"用户宏: {macro.Name}", warningMsg);
         }
     }
@@ -80,9 +78,9 @@ public class UserMacroSolverDefinition : ISolverDefinition
 
 public class UserMacroSolver : Solver
 {
-    private readonly UserMacro  _macro;
+    private readonly UserMacro _macro;
     private readonly CraftState _craft;
-    private int     _currentActionIndex = 0;
+    private int _currentActionIndex = 0;
     private Solver? _fallback;
 
     public UserMacroSolver(UserMacro macro, CraftState craft)
@@ -90,11 +88,19 @@ public class UserMacroSolver : Solver
         _macro = macro ?? throw new ArgumentNullException(nameof(macro));
         _craft = craft ?? throw new ArgumentNullException(nameof(craft));
 
-        var fallbackDesc = CraftingProcessor.GetAvailableSolversForCraft(craft)
-            .Where(d => d.Def is not UserMacroSolverDefinition)
-            .MaxBy(d => d.Priority);
-        _fallback = fallbackDesc == default ? null : fallbackDesc.CreateSolver(craft);
-        GatherBuddy.Log.Debug($"[UserMacroSolver] 回退求解器: {(fallbackDesc == default ? "无" : fallbackDesc.Name)}");
+        ISolverDefinition.Desc fallbackDesc = default;
+        var hasFallback = false;
+        foreach (var d in CraftingProcessor.GetAvailableSolversForCraft(craft))
+        {
+            if (d.Def is not UserMacroSolverDefinition && (!hasFallback || d.Priority > fallbackDesc.Priority))
+            {
+                fallbackDesc = d;
+                hasFallback = true;
+            }
+        }
+
+        _fallback = !hasFallback ? null : fallbackDesc.CreateSolver(craft);
+        GatherBuddy.Log.Debug($"[UserMacroSolver] Fallback solver: {(!hasFallback ? "none" : fallbackDesc.Name)}");
     }
 
     internal UserMacroSolver(UserMacro macro, CraftState craft, Solver? fallback)
@@ -157,7 +163,7 @@ public class UserMacro
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string Name { get; set; } = "未命名宏";
-    public List<uint> Actions { get; set; } = new();
+    public List<uint> Actions { get; set; } = [];
     public int MinCraftsmanship { get; set; }
     public int MinControl { get; set; }
     public int MinCP { get; set; }
@@ -169,18 +175,20 @@ public class UserMacro
 
 public class UserMacroLibrary
 {
-    private readonly List<UserMacro> _macros = new();
-    private readonly Dictionary<uint, List<UserMacro>> _macrosByRecipe = new();
+    private readonly List<UserMacro> _macros = [];
+    private readonly Dictionary<uint, List<UserMacro>> _macrosByRecipe = [];
 
     public void AddMacro(UserMacro macro, uint recipeId = 0)
     {
         _macros.Add(macro);
-        
+
         if (recipeId > 0)
         {
             if (!_macrosByRecipe.ContainsKey(recipeId))
-                _macrosByRecipe[recipeId] = new();
-            
+            {
+                _macrosByRecipe[recipeId] = [];
+            }
+
             _macrosByRecipe[recipeId].Add(macro);
         }
 
@@ -194,10 +202,12 @@ public class UserMacroLibrary
         if (macro != null)
         {
             _macros.Remove(macro);
-            
+
             foreach (var list in _macrosByRecipe.Values)
+            {
                 list.RemoveAll(m => m.Id == macroId);
-            
+            }
+
             GatherBuddy.Log.Debug($"[UserMacroLibrary] 已删除宏 '{macro.Name}'");
             SaveToConfig();
         }
@@ -206,16 +216,18 @@ public class UserMacroLibrary
     public List<UserMacro> GetMacrosForRecipe(uint recipeId)
     {
         if (_macrosByRecipe.TryGetValue(recipeId, out var macros))
+        {
             return macros;
-        
-        return new();
+        }
+
+        return [];
     }
 
     public UserMacro? GetMacroById(int id)
     {
         return _macros.Find(m => m.Id.GetHashCode() == id);
     }
-    
+
     public UserMacro? GetMacroByStringId(string id)
     {
         return _macros.Find(m => m.Id == id);
@@ -223,7 +235,7 @@ public class UserMacroLibrary
 
     public List<UserMacro> GetAllMacros()
     {
-        return new(_macros);
+        return [with(_macros)];
     }
 
     public void Save() => SaveToConfig();
@@ -241,11 +253,15 @@ public class UserMacroLibrary
         {
             var json = GatherBuddy.Config.UserMacros;
             if (string.IsNullOrWhiteSpace(json))
+            {
                 return;
+            }
 
             var data = JsonSerializer.Deserialize<UserMacroLibraryData>(json);
             if (data == null)
+            {
                 return;
+            }
 
             _macros.Clear();
             _macrosByRecipe.Clear();
@@ -291,6 +307,6 @@ public class UserMacroLibrary
 
 public class UserMacroLibraryData
 {
-    public List<UserMacro> Macros { get; set; } = new();
-    public Dictionary<uint, List<UserMacro>> MacrosByRecipe { get; set; } = new();
+    public List<UserMacro> Macros { get; set; } = [];
+    public Dictionary<uint, List<UserMacro>> MacrosByRecipe { get; set; } = [];
 }

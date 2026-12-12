@@ -1,17 +1,16 @@
 using Dalamud.Plugin.Services;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace GatherBuddy.AutoGather;
 
 public class TaskManager : IDisposable
 {
     private readonly IFramework _framework;
-    private readonly Dictionary<string, long> _throttlers = new();
-    
-    private readonly List<TaskItem> _tasks = new();
-    private readonly List<TaskItem> _immediateTasks = new();
+    private readonly Dictionary<string, long> _throttlers = [];
+
+    private readonly List<TaskItem> _tasks = [];
+    private readonly List<TaskItem> _immediateTasks = [];
     private TaskItem? _currentTask;
     private long _abortAt;
 
@@ -22,7 +21,31 @@ public class TaskManager : IDisposable
     public bool ShowDebug { get; set; } = true;
 
     public string? CurrentTaskName => _currentTask?.Name;
-    public List<string> TaskStack => _immediateTasks.Select(x => x.Name).Union(_tasks.Select(x => x.Name)).ToList();
+    public List<string?> TaskStack
+    {
+        get
+        {
+            var names = new List<string?>();
+            var seen = new HashSet<string?>();
+            foreach (var x in _immediateTasks)
+            {
+                if (seen.Add(x.Name))
+                {
+                    names.Add(x.Name);
+                }
+            }
+
+            foreach (var x in _tasks)
+            {
+                if (seen.Add(x.Name))
+                {
+                    names.Add(x.Name);
+                }
+            }
+
+            return names;
+        }
+    }
     public int NumQueuedTasks => _tasks.Count + _immediateTasks.Count + (_currentTask == null ? 0 : 1);
     public bool IsBusy => _currentTask != null || _tasks.Count > 0 || _immediateTasks.Count > 0;
 
@@ -221,7 +244,7 @@ public class TaskManager : IDisposable
     public void DelayNext(string uniqueName, int delayMS)
     {
         Enqueue(() => Throttle(uniqueName, delayMS), $"Throttle({uniqueName}, {delayMS})");
-        Enqueue(() => CheckThrottle(uniqueName), $"CheckThrottle({uniqueName})");
+        Enqueue(() => CheckThrottle(uniqueName), Math.Max(TimeLimitMS, delayMS), $"CheckThrottle({uniqueName})");
         MaxTasks += 2;
     }
 
@@ -230,7 +253,7 @@ public class TaskManager : IDisposable
     public void DelayNextImmediate(string uniqueName, int delayMS)
     {
         EnqueueImmediate(() => Throttle(uniqueName, delayMS), $"Throttle({uniqueName}, {delayMS})");
-        EnqueueImmediate(() => CheckThrottle(uniqueName), $"CheckThrottle({uniqueName})");
+        EnqueueImmediate(() => CheckThrottle(uniqueName), Math.Max(TimeLimitMS, delayMS), $"CheckThrottle({uniqueName})");
         MaxTasks += 2;
     }
 
@@ -238,7 +261,7 @@ public class TaskManager : IDisposable
 
     public void InsertDelayNext(string uniqueName, int delayMS)
     {
-        Insert(() => CheckThrottle(uniqueName), $"CheckThrottle({uniqueName})");
+        Insert(() => CheckThrottle(uniqueName), Math.Max(TimeLimitMS, delayMS), $"CheckThrottle({uniqueName})");
         Insert(() => Throttle(uniqueName, delayMS), $"Throttle({uniqueName}, {delayMS})");
         MaxTasks += 2;
     }
@@ -252,7 +275,9 @@ public class TaskManager : IDisposable
     private bool CheckThrottle(string name)
     {
         if (!_throttlers.TryGetValue(name, out var time))
+        {
             return true;
+        }
 
         if (Environment.TickCount64 >= time)
         {
@@ -273,20 +298,24 @@ public class TaskManager : IDisposable
             {
                 _currentTask = _immediateTasks[0];
                 _immediateTasks.RemoveAt(0);
-                
+
                 if (ShowDebug)
+                {
                     GatherBuddy.Log.Debug($"[TaskManager] Starting immediate task: {_currentTask.Name ?? "unnamed"}");
-                
+                }
+
                 _abortAt = Environment.TickCount64 + _currentTask.TimeLimitMS;
             }
             else if (_tasks.Count > 0)
             {
                 _currentTask = _tasks[0];
                 _tasks.RemoveAt(0);
-                
+
                 if (ShowDebug)
+                {
                     GatherBuddy.Log.Debug($"[TaskManager] Starting task: {_currentTask.Name ?? "unnamed"}");
-                
+                }
+
                 _abortAt = Environment.TickCount64 + _currentTask.TimeLimitMS;
             }
             else
@@ -299,12 +328,14 @@ public class TaskManager : IDisposable
             try
             {
                 var result = _currentTask.Action();
-                
+
                 if (result == true)
                 {
                     if (ShowDebug)
+                    {
                         GatherBuddy.Log.Debug($"[TaskManager] Task completed: {_currentTask.Name ?? "unnamed"}");
-                    
+                    }
+
                     _currentTask = null;
                 }
                 else if (result == false)
@@ -315,14 +346,18 @@ public class TaskManager : IDisposable
                         {
                             var logMessage = $"[TaskManager] Clearing {_tasks.Count} remaining tasks due to timeout";
                             if (TimeoutSilently)
+                            {
                                 GatherBuddy.Log.Verbose(logMessage);
+                            }
                             else
+                            {
                                 GatherBuddy.Log.Warning(logMessage);
-                            
+                            }
+
                             _tasks.Clear();
                             _immediateTasks.Clear();
                         }
-                        
+
                         throw new TimeoutException($"Task '{_currentTask.Name ?? "unnamed"}' took too long to execute");
                     }
                 }
@@ -335,10 +370,14 @@ public class TaskManager : IDisposable
             catch (TimeoutException e)
             {
                 if (TimeoutSilently)
+                {
                     GatherBuddy.Log.Verbose($"[TaskManager] {e.Message}");
+                }
                 else
+                {
                     GatherBuddy.Log.Warning($"[TaskManager] {e.Message}");
-                
+                }
+
                 _currentTask = null;
             }
             catch (Exception e)

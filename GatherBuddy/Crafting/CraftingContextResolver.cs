@@ -1,8 +1,7 @@
-using System.Collections.Generic;
-using System.Linq;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using GatherBuddy.Vulcan;
 using Lumina.Excel.Sheets;
+using System.Collections.Generic;
 
 namespace GatherBuddy.Crafting;
 
@@ -162,7 +161,7 @@ public static class CraftingContextResolver
                 Skipping = sourceItem.Options.Skipping,
                 NQOnly = sourceItem.Options.NQOnly,
             },
-            IngredientPreferences = new Dictionary<uint, int>(sourceItem.IngredientPreferences),
+            IngredientPreferences = [with(sourceItem.IngredientPreferences)],
             ConsumableOverrides = sourceItem.ConsumableOverrides.Clone(),
             IsOriginalRecipe = sourceItem.IsOriginalRecipe,
             CraftSettings = useSourceSettingsOverride ? sourceSettingsOverride?.Clone() : sourceItem.CraftSettings?.Clone(),
@@ -202,11 +201,13 @@ public static class CraftingContextResolver
 
         var requiredJob = (uint)(recipe.CraftType.RowId + 8);
         var stats = ResolvePlayerStats(requiredJob, executionContext.ConsumableSettings, statsSource, intent);
-        if (stats == null)
+        if (stats == null || !CraftingStateBuilder.TryBuildRecipeInfo(recipe, stats.Level, out var recipeInfo))
+        {
             return false;
+        }
 
-        var initialQuality = executionContext.QualityPolicy.CalculateGuaranteedInitialQuality(recipe);
-        var craft = GameStateBuilder.BuildCraftState(CraftingStateBuilder.BuildRecipeInfo(recipe), stats) with { InitialQuality = initialQuality };
+        var initialQuality = executionContext.QualityPolicy.CalculateGuaranteedInitialQuality(recipe, stats.Level);
+        var craft = GameStateBuilder.BuildCraftState(recipeInfo, stats) with { InitialQuality = initialQuality };
         var validationContext = intent == CraftingSimulationIntent.ValidatorPreview
             ? BuildValidatorPreviewContext(executionContext.ConsumableSettings)
             : null;
@@ -218,7 +219,10 @@ public static class CraftingContextResolver
     public static bool HasRecipeCraftedBefore(Recipe recipe)
     {
         if (recipe.SecretRecipeBook.RowId > 0)
+        {
             return true;
+        }
+
         return QuestManager.IsRecipeComplete(recipe.RowId);
     }
 
@@ -226,14 +230,19 @@ public static class CraftingContextResolver
     {
         item.QualityPolicy ??= CraftingQualityPolicyResolver.Resolve(recipe, item.CraftSettings);
         if (item.IngredientPreferences.Count == 0)
+        {
             item.IngredientPreferences = item.QualityPolicy.BuildGuaranteedHQPreferences();
+        }
+
         return item.QualityPolicy;
     }
 
     public static RecipeCraftSettings? BuildConsumableSettings(CraftingListItem item, CraftingListConsumableSettings? listConsumables)
     {
         if (listConsumables == null && !item.ConsumableOverrides.HasAnyOverrides() && item.CraftSettings == null)
+        {
             return null;
+        }
 
         var foodItemId = listConsumables?.FoodItemId;
         var foodHQ = listConsumables?.FoodHQ ?? false;
@@ -272,7 +281,9 @@ public static class CraftingContextResolver
         }
 
         if (!foodItemId.HasValue && !medicineItemId.HasValue && !manualItemId.HasValue && !squadronManualItemId.HasValue)
+        {
             return null;
+        }
 
         return new RecipeCraftSettings
         {
@@ -296,7 +307,10 @@ public static class CraftingContextResolver
             var stats = GearsetStatsReader.ReadGearsetStatsForJob(requiredJob);
             var previewConsumables = ConsumableChecker.GetValidatorPreviewCraftStatConsumables(consumableSettings);
             if (stats != null && previewConsumables != null)
+            {
                 stats = GearsetStatsReader.ApplyConsumablesToStats(stats, previewConsumables);
+            }
+
             return stats;
         }
 
@@ -305,7 +319,10 @@ public static class CraftingContextResolver
             var stats = GearsetStatsReader.ReadGearsetStatsForJob(requiredJob);
             var projectedConsumables = ConsumableChecker.GetProjectedCraftStatConsumables(consumableSettings);
             if (stats != null && projectedConsumables != null)
+            {
                 stats = GearsetStatsReader.ApplyConsumablesToStats(stats, projectedConsumables);
+            }
+
             return stats;
         }
 
@@ -315,14 +332,20 @@ public static class CraftingContextResolver
             var stats = CraftingStateBuilder.GetCurrentPlayerStats();
             var pendingConsumables = ConsumableChecker.GetPendingCraftStatConsumables(consumableSettings);
             if (stats != null && pendingConsumables != null)
+            {
                 stats = GearsetStatsReader.ApplyConsumablesToStats(stats, pendingConsumables);
+            }
+
             return stats;
         }
 
         var gearsetStats = GearsetStatsReader.ReadGearsetStatsForJob(requiredJob);
         var projected = ConsumableChecker.GetProjectedCraftStatConsumables(consumableSettings);
         if (gearsetStats != null && projected != null)
+        {
             gearsetStats = GearsetStatsReader.ApplyConsumablesToStats(gearsetStats, projected);
+        }
+
         return gearsetStats;
     }
 
@@ -334,9 +357,11 @@ public static class CraftingContextResolver
         item = null!;
         if (isOriginalRecipe)
         {
-            var originalItem = list.Recipes.FirstOrDefault(candidate => candidate.RecipeId == recipeId);
+            var originalItem = list.Recipes.Find(candidate => candidate.RecipeId == recipeId);
             if (originalItem == null)
+            {
                 return false;
+            }
 
             item = new CraftingListItem(recipeId, originalItem.Quantity)
             {
@@ -345,7 +370,7 @@ public static class CraftingContextResolver
                     Skipping = originalItem.Options.Skipping,
                     NQOnly = originalItem.Options.NQOnly,
                 },
-                IngredientPreferences = new Dictionary<uint, int>(originalItem.IngredientPreferences),
+                IngredientPreferences = [with(originalItem.IngredientPreferences)],
                 ConsumableOverrides = originalItem.ConsumableOverrides.Clone(),
                 IsOriginalRecipe = true,
                 CraftSettings = originalItem.CraftSettings?.Clone(),
@@ -411,38 +436,42 @@ public static class CraftingContextResolver
     private static void ApplyOverride(ConsumableOverride? overrideSetting, ref uint? itemId, ref bool hq)
     {
         if (overrideSetting == null)
+        {
             return;
+        }
 
         switch (overrideSetting.Mode)
         {
             case ConsumableOverrideMode.Inherit:
-                return;
+            return;
             case ConsumableOverrideMode.None:
-                itemId = null;
-                hq = false;
-                return;
+            itemId = null;
+            hq = false;
+            return;
             case ConsumableOverrideMode.Specific:
-                itemId = overrideSetting.ItemId;
-                hq = overrideSetting.HQ;
-                return;
+            itemId = overrideSetting.ItemId;
+            hq = overrideSetting.HQ;
+            return;
         }
     }
 
     private static void ApplyOverride(ConsumableOverride? overrideSetting, ref uint? itemId)
     {
         if (overrideSetting == null)
+        {
             return;
+        }
 
         switch (overrideSetting.Mode)
         {
             case ConsumableOverrideMode.Inherit:
-                return;
+            return;
             case ConsumableOverrideMode.None:
-                itemId = null;
-                return;
+            itemId = null;
+            return;
             case ConsumableOverrideMode.Specific:
-                itemId = overrideSetting.ItemId;
-                return;
+            itemId = overrideSetting.ItemId;
+            return;
         }
     }
 }

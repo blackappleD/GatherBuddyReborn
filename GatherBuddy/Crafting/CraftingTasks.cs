@@ -7,7 +7,6 @@ using FFXIVClientStructs.FFXIV.Component.GUI;
 using GatherBuddy.Automation;
 using Lumina.Excel.Sheets;
 using System;
-using System.Linq;
 
 namespace GatherBuddy.Crafting;
 
@@ -33,23 +32,23 @@ public static class CraftingTasks
             case CraftingGameInterop.CraftState.WaitFinish:
             case CraftingGameInterop.CraftState.InProgress:
             case CraftingGameInterop.CraftState.WaitAction:
-                return TaskResult.Retry;
+            return TaskResult.Retry;
             case CraftingGameInterop.CraftState.IdleNormal:
-                return TaskResult.Done;
+            return TaskResult.Done;
             case CraftingGameInterop.CraftState.IdleBetween:
-                var addon = (AtkUnitBase*)Dalamud.GameGui.GetAddonByName("RecipeNote").Address;
-                if (addon != null && addon->IsVisible)
-                {
-                    GatherBuddy.Log.Debug("[CraftingTasks] Closing recipe menu to exit crafting state via callback -1");
-                    Callback.Fire(addon, true, -1);
-                }
-                var cosmicAddon = (AtkUnitBase*)Dalamud.GameGui.GetAddonByName("WKSRecipeNotebook").Address;
-                if (cosmicAddon != null && cosmicAddon->IsVisible)
-                {
-                    GatherBuddy.Log.Debug("[CraftingTasks] Closing cosmic recipe menu to exit crafting state");
-                    Callback.Fire(cosmicAddon, true, -1);
-                }
-                return TaskResult.Retry;
+            var addon = (AtkUnitBase*)Dalamud.GameGui.GetAddonByName("RecipeNote").Address;
+            if (addon != null && addon->IsVisible)
+            {
+                GatherBuddy.Log.Debug("[CraftingTasks] Closing recipe menu to exit crafting state via callback -1");
+                Callback.Fire(addon, true, -1);
+            }
+            var cosmicAddon = (AtkUnitBase*)Dalamud.GameGui.GetAddonByName("WKSRecipeNotebook").Address;
+            if (cosmicAddon != null && cosmicAddon->IsVisible)
+            {
+                GatherBuddy.Log.Debug("[CraftingTasks] Closing cosmic recipe menu to exit crafting state");
+                Callback.Fire(cosmicAddon, true, -1);
+            }
+            return TaskResult.Retry;
         }
 
         return TaskResult.Retry;
@@ -60,7 +59,9 @@ public static class CraftingTasks
     public static unsafe TaskResult TaskOpenRepairWindow()
     {
         if (DateTime.Now < _nextRetry)
+        {
             return TaskResult.Retry;
+        }
 
         if (RepairManager.RepairWindowOpen())
         {
@@ -78,7 +79,9 @@ public static class CraftingTasks
     public static unsafe TaskResult TaskInteractWithRepairNPC()
     {
         if (DateTime.Now < _nextRetry)
+        {
             return TaskResult.Retry;
+        }
 
         if (!RepairManager.RepairNPCNearby(out var npc) || npc == null)
         {
@@ -91,11 +94,13 @@ public static class CraftingTasks
         _nextRetry = DateTime.Now.AddMilliseconds(500);
         return TaskResult.Done;
     }
-    
+
     public static unsafe TaskResult TaskSelectRepairFromMenu()
     {
         if (DateTime.Now < _nextRetry)
+        {
             return TaskResult.Retry;
+        }
 
         if (RepairManager.RepairWindowOpen())
         {
@@ -104,7 +109,7 @@ public static class CraftingTasks
             return TaskResult.Done;
         }
 
-        if (GenericHelpers.TryGetAddonByName<AddonSelectIconString>("SelectIconString", out var addonSelectIconString) && 
+        if (GenericHelpers.TryGetAddonByName<AddonSelectIconString>("SelectIconString", out var addonSelectIconString) &&
             addonSelectIconString->AtkUnitBase.IsVisible)
         {
             if (!RepairManager.RepairNPCNearby(out var npc) || npc == null)
@@ -116,10 +121,8 @@ public static class CraftingTasks
             var enpcsheet = Dalamud.GameData.Excel.GetSheet<ENpcBase>();
             if (enpcsheet != null && enpcsheet.TryGetRow(npc.BaseId, out var enpc))
             {
-                var repairDataList = enpc.ENpcData.ToList();
-                var repairData = repairDataList.FirstOrDefault(x => x.RowId == 720915);
-                var index = repairDataList.IndexOf(repairData);
-                
+                var index = FindRepairDataIndex(enpc);
+
                 GatherBuddy.Log.Debug($"[CraftingTasks] Selecting repair option (index {index}) from menu");
                 Callback.Fire(&addonSelectIconString->AtkUnitBase, true, index);
                 _nextRetry = DateTime.Now.AddMilliseconds(500);
@@ -144,7 +147,9 @@ public static class CraftingTasks
     public static unsafe TaskResult TaskExecuteRepair(bool isSelfRepair = false)
     {
         if (DateTime.Now < _nextRetry)
+        {
             return TaskResult.Retry;
+        }
 
         if (!RepairManager.RepairWindowOpen() && !_seenRepairConfirmation && !_waitingForOccupied39)
         {
@@ -187,7 +192,7 @@ public static class CraftingTasks
             }
         }
 
-        if (GenericHelpers.TryGetAddonByName<AddonSelectYesno>("SelectYesno", out var addonSelectYesno) && 
+        if (GenericHelpers.TryGetAddonByName<AddonSelectYesno>("SelectYesno", out var addonSelectYesno) &&
             GenericHelpers.IsAddonReady(&addonSelectYesno->AtkUnitBase))
         {
             GatherBuddy.Log.Debug("[CraftingTasks] Clicking SelectYesno to confirm repair");
@@ -213,7 +218,9 @@ public static class CraftingTasks
     public static unsafe TaskResult TaskCloseRepairWindow()
     {
         if (DateTime.Now < _nextRetry)
+        {
             return TaskResult.Retry;
+        }
 
         if (!GenericHelpers.TryGetAddonByName<AddonRepair>("Repair", out var repairAddon) || !repairAddon->AtkUnitBase.IsVisible)
         {
@@ -224,7 +231,9 @@ public static class CraftingTasks
         }
 
         if (_repairCloseStartTime == DateTime.MinValue)
+        {
             _repairCloseStartTime = DateTime.Now;
+        }
 
         if ((DateTime.Now - _repairCloseStartTime).TotalSeconds > 10)
         {
@@ -240,16 +249,20 @@ public static class CraftingTasks
         _nextRetry = DateTime.Now.AddMilliseconds(500);
         return TaskResult.Retry;
     }
-    
+
     public static unsafe TaskResult TaskWaitForRepairAutoClose()
     {
         if (DateTime.Now < _nextRetry)
+        {
             return TaskResult.Retry;
+        }
 
         if (GenericHelpers.TryGetAddonByName<AtkUnitBase>("RepairAuto", out var repairAutoAddon) && repairAutoAddon->IsVisible)
         {
             if (_repairAutoStartTime == DateTime.MinValue)
+            {
                 _repairAutoStartTime = DateTime.Now;
+            }
 
             if ((DateTime.Now - _repairAutoStartTime).TotalSeconds > 10)
             {
@@ -315,7 +328,9 @@ public static class CraftingTasks
     public static unsafe TaskResult TaskExtractAllMateria()
     {
         if (DateTime.Now < _materiaNextRetry)
+        {
             return TaskResult.Retry;
+        }
 
         if (!MateriaManager.IsExtractionUnlocked())
         {
@@ -379,5 +394,18 @@ public static class CraftingTasks
         Callback.Fire(atkUnit, true, 2, 0);
         _materiaNextRetry = DateTime.Now.AddMilliseconds(500);
         return TaskResult.Retry;
+    }
+
+    private static int FindRepairDataIndex(ENpcBase enpc)
+    {
+        for (var i = 0; i < enpc.ENpcData.Count; i++)
+        {
+            if (enpc.ENpcData[i].RowId == 720915)
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 }

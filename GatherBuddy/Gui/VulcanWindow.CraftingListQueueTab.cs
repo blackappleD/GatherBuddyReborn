@@ -1,3 +1,5 @@
+// blackappleD fork: the fork-specific code in this file still uses LINQ, which upstream bans via BannedApiAnalyzers.
+#pragma warning disable RS0030
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -5,43 +7,15 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Colors;
-using ElliLib;
 using GatherBuddy.Crafting;
 using GatherBuddy.Plugin;
-using ImRaii = ElliLib.Raii.ImRaii;
+using ImRaii = Dalamud.Interface.Utility.Raii.ImRaii;
 
 namespace GatherBuddy.Gui;
 
 public partial class VulcanWindow
 {
     private string _queueAddSearch = string.Empty;
-
-    private void DrawCraftingListQueueTab()
-    {
-        IDisposable tabItem;
-        bool        tabOpen;
-
-        if (GatherBuddy.ControllerSupport != null)
-        {
-            var handle = GatherBuddy.ControllerSupport.TabNavigation.TabItem("清单队列##craftingListQueueTab", 1, 11);
-            tabItem = handle;
-            tabOpen = handle;
-        }
-        else
-        {
-            var handle = ImRaii.TabItem("清单队列##craftingListQueueTab");
-            tabItem = handle;
-            tabOpen = handle.Success;
-        }
-
-        using (tabItem)
-        {
-            if (!tabOpen)
-                return;
-
-            DrawCraftingListQueueContent();
-        }
-    }
 
     private void DrawCraftingListQueueContent()
     {
@@ -228,19 +202,17 @@ public partial class VulcanWindow
         ImGui.SameLine(0, innerSpacing);
         var skipIcon    = entry.Skipping ? FontAwesomeIcon.Check : FontAwesomeIcon.Ban;
         var skipTooltip = entry.Skipping ? "在队列中重新启用此清单" : "在队列中跳过此清单";
-        if (ImGuiUtil.DrawDisabledButton(skipIcon.ToIconString() + $"##queueSkip_{index}", iconBtnSize, skipTooltip, false, true))
+        if (DrawQueueButton(skipIcon.ToIconString() + $"##queueSkip_{index}", iconBtnSize, skipTooltip, false, true))
             queue.SetSkipping(index, !entry.Skipping);
 
         ImGui.SameLine(0, innerSpacing);
-        if (ImGuiUtil.DrawDisabledButton(FontAwesomeIcon.Trash.ToIconString() + $"##queueRemove_{index}", iconBtnSize, "从队列中移除此清单", false, true))
+        if (DrawQueueButton(FontAwesomeIcon.Trash.ToIconString() + $"##queueRemove_{index}", iconBtnSize, "从队列中移除此清单", false, true))
             indicesToRemove.Add(index);
     }
 
     private static void DrawQueueEntryContextMenu(CraftingListQueueManager queue, int index)
     {
-        var isPopupOpen = GatherBuddy.ControllerSupport != null
-            ? GatherBuddy.ControllerSupport.ContextMenu.BeginPopupContextItemWithGamepad($"queueContext_{index}", Dalamud.GamepadState)
-            : ImGui.BeginPopupContextItem($"queueContext_{index}");
+        var isPopupOpen = ImGui.BeginPopupContextItem($"queueContext_{index}");
 
         if (!isPopupOpen)
             return;
@@ -277,7 +249,7 @@ public partial class VulcanWindow
         }
         else if (CraftingStartGate.GetBlock() is { } startBlock)
         {
-            ImGuiUtil.DrawDisabledButton($"{startBlock.ButtonLabel}##queueStart", new Vector2(-1f, buttonH),
+            DrawQueueButton($"{startBlock.ButtonLabel}##queueStart", new Vector2(-1f, buttonH),
                 startBlock.Tooltip, true);
         }
         else
@@ -300,5 +272,20 @@ public partial class VulcanWindow
             if (ImGui.Button("清空队列##queueClear", new Vector2(-1f, buttonH)))
                 queue.Clear();
         }
+    }
+
+    // ElliLib's ImGuiUtil.DrawDisabledButton was removed upstream; keep the same semantics locally.
+    private static bool DrawQueueButton(string label, Vector2 size, string tooltip, bool disabled, bool icon = false)
+    {
+        bool clicked;
+        using (ImRaii.Disabled(disabled))
+        {
+            using var font = ImRaii.PushFont(UiBuilder.IconFont, icon);
+            clicked = ImGui.Button(label, size);
+        }
+
+        if (tooltip.Length > 0 && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(tooltip);
+        return clicked && !disabled;
     }
 }

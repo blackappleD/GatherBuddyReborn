@@ -1,7 +1,6 @@
+using Lumina.Excel.Sheets;
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using Lumina.Excel.Sheets;
 
 namespace GatherBuddy.Crafting;
 
@@ -70,7 +69,9 @@ public readonly record struct IngredientQualityDemand(int RequiredHQ, int Requir
     {
         consumed = 0;
         if (available <= 0 || Total <= 0)
+        {
             return this;
+        }
 
         var remainingPreferNQ = PreferNQ;
         var remainingPreferHQ = PreferHQ;
@@ -205,14 +206,16 @@ public sealed class CraftingQualityPolicy
         foreach (var (itemId, demand) in _ingredientDemands)
         {
             if (demand.GuaranteedHQ > 0)
+            {
                 guaranteed[itemId] = demand.GuaranteedHQ;
+            }
         }
 
         return guaranteed;
     }
 
-    public int CalculateGuaranteedInitialQuality(Recipe recipe)
-        => QualityCalculator.CalculateInitialQuality(recipe, BuildGuaranteedHQPreferences());
+    public int CalculateGuaranteedInitialQuality(Recipe recipe, int? jobLevel = null)
+        => QualityCalculator.CalculateInitialQuality(recipe, BuildGuaranteedHQPreferences(), jobLevel);
 
     public bool TryResolveIngredientSelection(
         uint itemId,
@@ -255,13 +258,17 @@ public static class CraftingQualityPolicyResolver
         IngredientQualityDemand demand)
     {
         if (demand.RequiredHQ > 0 && demand.RequiredNQ == 0)
+        {
             return PlannedOutputQuality.HQ;
+        }
 
         if (demand.RequiredNQ > 0
             && demand.RequiredHQ == 0
             && recipe.CanQuickSynth
             && qualityPolicy.OverrideMode == CraftingQualityOverrideMode.RequireNQOnly)
+        {
             return PlannedOutputQuality.NQ;
+        }
 
         return PlannedOutputQuality.Unknown;
     }
@@ -274,12 +281,16 @@ public static class CraftingQualityPolicyResolver
         var preferences = new Dictionary<uint, int>();
         var itemSheet = Dalamud.GameData.GetExcelSheet<Item>();
         if (itemSheet == null)
+        {
             return preferences;
+        }
 
         foreach (var (itemId, amount) in RecipeManager.GetIngredients(recipe))
         {
             if (itemSheet.TryGetRow(itemId, out var item) && item.CanBeHq)
+            {
                 preferences[itemId] = amount;
+            }
         }
 
         return preferences;
@@ -289,12 +300,16 @@ public static class CraftingQualityPolicyResolver
     {
         var expected = BuildAllHQPreferences(recipe);
         if (preferences.Count != expected.Count)
+        {
             return false;
+        }
 
         foreach (var (itemId, amount) in expected)
         {
             if (!preferences.TryGetValue(itemId, out var preferredAmount) || preferredAmount != amount)
+            {
                 return false;
+            }
         }
 
         return true;
@@ -316,11 +331,15 @@ public static class CraftingQualityPolicyResolver
         }
 
         if (!useAllHQByDefault || HasExplicitQualitySettings(sourceSettings))
+        {
             return settings;
+        }
 
         var allHQPreferences = BuildAllHQPreferences(recipe);
         if (allHQPreferences.Count == 0 && settings == null)
+        {
             return null;
+        }
 
         settings ??= new RecipeCraftSettings();
         settings.UseAllNQ = false;
@@ -332,8 +351,17 @@ public static class CraftingQualityPolicyResolver
         RecipeCraftSettings? settings,
         CraftingQualityOverrideMode overrideMode = CraftingQualityOverrideMode.None)
     {
-        var explicitPreferences = settings?.IngredientPreferences ?? new Dictionary<uint, int>();
-        var hasExplicitHQRequirements = explicitPreferences.Values.Any(preferredHQ => preferredHQ > 0);
+        var explicitPreferences = settings?.IngredientPreferences ?? [];
+        var hasExplicitHQRequirements = false;
+        foreach (var preferredHQ in explicitPreferences.Values)
+        {
+            if (preferredHQ > 0)
+            {
+                hasExplicitHQRequirements = true;
+                break;
+            }
+        }
+
         var itemSheet = Dalamud.GameData.GetExcelSheet<Item>();
         var ingredientDemands = new Dictionary<uint, IngredientQualityDemand>();
 
@@ -375,10 +403,20 @@ public static class CraftingQualityPolicyResolver
             ingredientDemands[itemId] = demand;
         }
 
+        var hasRequiredHQ = false;
+        foreach (var demand in ingredientDemands.Values)
+        {
+            if (demand.RequiredHQ > 0)
+            {
+                hasRequiredHQ = true;
+                break;
+            }
+        }
+
         return new CraftingQualityPolicy(
             recipe.RowId,
             overrideMode,
-            ingredientDemands.Values.Any(demand => demand.RequiredHQ > 0),
+            hasRequiredHQ,
             ingredientDemands);
     }
 }

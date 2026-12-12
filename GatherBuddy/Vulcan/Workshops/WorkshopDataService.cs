@@ -1,9 +1,7 @@
+using GatherBuddy.Utilities;
+using Lumina.Excel.Sheets;
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using GatherBuddy.Crafting;
-using GatherBuddy.Plugin;
-using Lumina.Excel.Sheets;
 
 namespace GatherBuddy.Vulcan.Workshops;
 
@@ -42,10 +40,49 @@ internal abstract class WorkshopScopeNode
     public List<WorkshopSupplyRequirement> Requirements { get; }
     public abstract WorkshopScopeKind Kind { get; }
     public abstract string DisplayName { get; }
-    public int CraftableRequirementCount => Requirements.Count(r => r.IsCraftable);
+    public int CraftableRequirementCount => CountCraftable(Requirements);
     public int UncraftableRequirementCount => Requirements.Count - CraftableRequirementCount;
-    public int TotalRequiredItemCount => Requirements.Sum(r => r.RequiredQuantity);
-    public int TotalCraftsNeeded => Requirements.Where(r => r.IsCraftable).Sum(r => r.CraftsNeeded);
+    public int TotalRequiredItemCount => SumRequired(Requirements);
+    public int TotalCraftsNeeded => SumCraftsNeeded(Requirements);
+
+    private static int CountCraftable(List<WorkshopSupplyRequirement> requirements)
+    {
+        var count = 0;
+        foreach (var r in requirements)
+        {
+            if (r.IsCraftable)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static int SumRequired(List<WorkshopSupplyRequirement> requirements)
+    {
+        var sum = 0;
+        foreach (var r in requirements)
+        {
+            sum = checked(sum + r.RequiredQuantity);
+        }
+
+        return sum;
+    }
+
+    private static int SumCraftsNeeded(List<WorkshopSupplyRequirement> requirements)
+    {
+        var sum = 0;
+        foreach (var r in requirements)
+        {
+            if (r.IsCraftable)
+            {
+                sum = checked(sum + r.CraftsNeeded);
+            }
+        }
+
+        return sum;
+    }
 }
 
 internal sealed class WorkshopProjectNode : WorkshopScopeNode
@@ -56,7 +93,19 @@ internal sealed class WorkshopProjectNode : WorkshopScopeNode
 
     public uint SequenceId => ProjectId;
     public List<WorkshopPartNode> Parts { get; } = [];
-    public int PhaseCount => Parts.Sum(part => part.Phases.Count);
+    public int PhaseCount
+    {
+        get
+        {
+            var count = 0;
+            foreach (var part in Parts)
+            {
+                count = checked(count + part.Phases.Count);
+            }
+
+            return count;
+        }
+    }
     public override WorkshopScopeKind Kind => WorkshopScopeKind.Project;
     public override string DisplayName => ProjectName;
 }
@@ -126,7 +175,9 @@ internal static class WorkshopDataService
     public static IReadOnlyList<WorkshopProjectNode> GetProjects()
     {
         if (_cachedProjects != null)
+        {
             return _cachedProjects;
+        }
 
         _recipeLookup = BuildRecipeLookup();
         _cachedProjects = LoadProjects(_recipeLookup);
@@ -136,13 +187,31 @@ internal static class WorkshopDataService
     public static WorkshopListDraft? CreateListDraft(WorkshopScopeNode scope, int loopCount)
     {
         var normalizedLoopCount = Math.Max(1, loopCount);
-        var recipes = scope.Requirements
-            .Where(requirement => requirement.IsCraftable)
-            .GroupBy(requirement => requirement.RecipeId!.Value)
-            .Select(group => (RecipeId: group.Key, Quantity: group.Sum(requirement => checked(requirement.CraftsNeeded * normalizedLoopCount))))
-            .Where(recipe => recipe.Quantity > 0)
-            .OrderBy(recipe => recipe.RecipeId)
-            .ToList();
+        var craftable = new List<WorkshopSupplyRequirement>();
+        foreach (var requirement in scope.Requirements)
+        {
+            if (requirement.IsCraftable)
+            {
+                craftable.Add(requirement);
+            }
+        }
+
+        var recipes = new List<(uint RecipeId, int Quantity)>();
+        foreach (var group in craftable.GroupInOrder(requirement => requirement.RecipeId!.Value))
+        {
+            var quantity = 0;
+            foreach (var requirement in group.Items)
+            {
+                quantity = checked(quantity + checked(requirement.CraftsNeeded * normalizedLoopCount));
+            }
+
+            if (quantity > 0)
+            {
+                recipes.Add((group.Key, quantity));
+            }
+        }
+
+        recipes.Sort(static (a, b) => a.RecipeId.CompareTo(b.RecipeId));
 
         if (recipes.Count == 0)
         {
@@ -172,7 +241,9 @@ internal static class WorkshopDataService
         foreach (var sequence in sequenceSheet)
         {
             if (sequence.RowId == 0 || sequence.ResultItem.RowId == 0)
+            {
                 continue;
+            }
 
             var projectName = GetProjectName(sequence);
             var projectIconId = GetProjectIconId(sequence);
@@ -189,7 +260,7 @@ internal static class WorkshopDataService
 
                 foreach (var phase in EnumerateProcesses(part))
                 {
-                    var phaseRequirements = EnumeratePhaseRequirements(phase).ToList();
+                    List<(uint ItemId, int Quantity)> phaseRequirements = [.. EnumeratePhaseRequirements(phase)];
                     if (phaseRequirements.Count == 0)
                     {
                         phaseIndex++;
@@ -231,7 +302,9 @@ internal static class WorkshopDataService
             }
 
             if (projectRequirements.Count == 0)
+            {
                 continue;
+            }
 
             var projectNode = new WorkshopProjectNode(
                 sequence.RowId,
@@ -260,7 +333,9 @@ internal static class WorkshopDataService
         foreach (var recipe in recipeSheet)
         {
             if (recipe.RowId == 0 || recipe.ItemResult.RowId == 0 || lookup.ContainsKey(recipe.ItemResult.RowId))
+            {
                 continue;
+            }
 
             lookup[recipe.ItemResult.RowId] = (recipe.RowId, Math.Max(1, (int)recipe.AmountResult));
         }
@@ -274,7 +349,9 @@ internal static class WorkshopDataService
         {
             var part = sequence.CompanyCraftPart[i].Value;
             if (part.RowId > 0)
+            {
                 yield return part;
+            }
         }
     }
 
@@ -284,7 +361,9 @@ internal static class WorkshopDataService
         {
             var process = part.CompanyCraftProcess[i].Value;
             if (process.RowId > 0)
+            {
                 yield return process;
+            }
         }
     }
 
@@ -295,11 +374,15 @@ internal static class WorkshopDataService
         {
             var supplyItem = process.SupplyItem[i].Value;
             if (supplyItem.RowId == 0 || supplyItem.Item.RowId == 0)
+            {
                 continue;
+            }
 
             var requiredQuantity = process.SetsRequired[i] * process.SetQuantity[i];
             if (requiredQuantity <= 0)
+            {
                 continue;
+            }
 
             yield return (supplyItem.Item.RowId, requiredQuantity);
         }
@@ -308,28 +391,49 @@ internal static class WorkshopDataService
     private static List<WorkshopSupplyRequirement> BuildRequirements(
         IEnumerable<(uint ItemId, int Quantity)> rawRequirements,
         Dictionary<uint, (uint RecipeId, int AmountResult)> recipeLookup)
-        => rawRequirements
-            .Where(requirement => requirement.ItemId > 0 && requirement.Quantity > 0)
-            .GroupBy(requirement => requirement.ItemId)
-            .Select(group =>
+    {
+        var valid = new List<(uint ItemId, int Quantity)>();
+        foreach (var requirement in rawRequirements)
+        {
+            if (requirement.ItemId > 0 && requirement.Quantity > 0)
             {
-                var requiredQuantity = group.Sum(requirement => requirement.Quantity);
-                var (itemName, iconId) = GetItemDisplay(group.Key);
-                if (recipeLookup.TryGetValue(group.Key, out var recipeInfo))
-                {
-                    return new WorkshopSupplyRequirement(
-                        group.Key,
-                        itemName,
-                        iconId,
-                        requiredQuantity,
-                        recipeInfo.RecipeId,
-                        DivideRoundUp(requiredQuantity, recipeInfo.AmountResult));
-                }
+                valid.Add(requirement);
+            }
+        }
 
-                return new WorkshopSupplyRequirement(group.Key, itemName, iconId, requiredQuantity, null, 0);
-            })
-            .OrderBy(requirement => requirement.ItemName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var result = new List<WorkshopSupplyRequirement>();
+        foreach (var group in valid.GroupInOrder(requirement => requirement.ItemId))
+        {
+            var requiredQuantity = 0;
+            foreach (var requirement in group.Items)
+            {
+                requiredQuantity = checked(requiredQuantity + requirement.Quantity);
+            }
+
+            var (itemName, iconId) = GetItemDisplay(group.Key);
+            if (recipeLookup.TryGetValue(group.Key, out var recipeInfo))
+            {
+                result.Add(new WorkshopSupplyRequirement(
+                    group.Key,
+                    itemName,
+                    iconId,
+                    requiredQuantity,
+                    recipeInfo.RecipeId,
+                    DivideRoundUp(requiredQuantity, recipeInfo.AmountResult)));
+            }
+            else
+            {
+                result.Add(new WorkshopSupplyRequirement(group.Key, itemName, iconId, requiredQuantity, null, 0));
+            }
+        }
+
+        result.Sort(static (a, b) =>
+        {
+            var cmp = StringComparer.OrdinalIgnoreCase.Compare(a.ItemName, b.ItemName);
+            return cmp != 0 ? cmp : a.ItemId.CompareTo(b.ItemId);
+        });
+        return result;
+    }
 
     private static string GetProjectName(CompanyCraftSequence sequence)
     {
@@ -359,7 +463,9 @@ internal static class WorkshopDataService
     {
         var itemSheet = Dalamud.GameData.GetExcelSheet<Item>();
         if (itemSheet != null && itemSheet.TryGetRow(itemId, out var item))
+        {
             return (item.Name.ExtractText(), (uint)item.Icon);
+        }
 
         GatherBuddy.Log.Debug($"[WorkshopDataService] 缺少工坊补给物品 {itemId} 的元数据");
         return ($"物品 {itemId}", 0);

@@ -1,12 +1,11 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using GatherBuddy.AutoGather.Collectables;
 using GatherBuddy.Automation;
 using GatherBuddy.Plugin;
+using System;
+using System.Collections.Generic;
+using System.Threading;
 
 namespace GatherBuddy.Vulcan.Vendors;
 
@@ -38,56 +37,56 @@ public sealed class VendorPurchaseManager : IDisposable
     }
 
     private sealed record VendorPurchaseRequest(
-        uint              ItemId,
-        string            ItemName,
-        uint              Cost,
-        uint              CurrencyItemId,
-        string            CurrencyName,
+        uint ItemId,
+        string ItemName,
+        uint Cost,
+        uint CurrencyItemId,
+        string CurrencyName,
         VendorCurrencyGroup CurrencyGroup,
-        uint              Quantity,
-        VendorNpc         Vendor,
+        uint Quantity,
+        VendorNpc Vendor,
         VendorNpcLocation Location,
-        VendorShopType    ShopType
+        VendorShopType ShopType
     );
 
     public sealed record PurchaseResult(
         CompletionState State,
-        uint            ItemId,
-        string          ItemName,
-        uint            RequestedQuantity,
-        uint            CompletedQuantity,
-        VendorNpc       Vendor,
-        string          Message,
+        uint ItemId,
+        string ItemName,
+        uint RequestedQuantity,
+        uint CompletedQuantity,
+        VendorNpc Vendor,
+        string Message,
         bool            WasLimitedByScripReserve,
         bool            WasLimitedByCurrency = false
     );
 
-    private static readonly TimeSpan ActionThrottle       = TimeSpan.FromMilliseconds(400);
-    private static readonly TimeSpan InteractionCooldown  = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan ShopOpenTimeout      = TimeSpan.FromSeconds(12);
-    private static readonly TimeSpan ConfirmTimeout       = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan PurchaseTimeout      = TimeSpan.FromSeconds(10);
-    private const           int      MaxInteractionTries  = 5;
-    private const           uint     MaxPurchaseBatchSize = 99;
+    private static readonly TimeSpan ActionThrottle = TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan InteractionCooldown = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ShopOpenTimeout = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan PurchaseTimeout = TimeSpan.FromSeconds(10);
+    private const int MaxInteractionTries = 5;
+    private const uint MaxPurchaseBatchSize = 99;
 
-    private State                  _state = State.Idle;
+    private State _state = State.Idle;
     private VendorPurchaseRequest? _request;
-    private DateTime               _stateStartTime = DateTime.MinValue;
-    private DateTime               _lastActionTime = DateTime.MinValue;
-    private int                    _interactionAttempts;
-    private int                    _ownedCountBeforePurchase;
-    private uint                   _completedQuantity;
-    private uint                   _currentBatchQuantity;
-    private string                 _statusText = string.Empty;
-    private bool                   _inclusionPageSelected;
-    private bool                   _inclusionSubPageSelected;
-    private bool                   _gcRankSelected;
-    private bool                   _gcCategorySelected;
-    private bool                   _grandCompanyQuantityPrepared;
+    private DateTime _stateStartTime = DateTime.MinValue;
+    private DateTime _lastActionTime = DateTime.MinValue;
+    private int _interactionAttempts;
+    private int _ownedCountBeforePurchase;
+    private uint _completedQuantity;
+    private uint _currentBatchQuantity;
+    private string _statusText = string.Empty;
+    private bool _inclusionPageSelected;
+    private bool _inclusionSubPageSelected;
+    private bool _gcRankSelected;
+    private bool _gcCategorySelected;
+    private bool _grandCompanyQuantityPrepared;
     private VendorPurchaseConstraints? _purchaseConstraints;
-    private List<int>?             _inclusionRecoverySubPageCandidates;
-    private int                    _inclusionRecoverySubPageCandidateIndex;
-    private int                    _activeInclusionSubPageIndex;
+    private List<int>? _inclusionRecoverySubPageCandidates;
+    private int _inclusionRecoverySubPageCandidateIndex;
+    private int _activeInclusionSubPageIndex;
 
     public event Action<PurchaseResult>? PurchaseFinished;
 
@@ -103,6 +102,11 @@ public sealed class VendorPurchaseManager : IDisposable
         && _request.ShopType == entry.ShopType
         && VendorPreferenceHelper.MatchesVendor(_request.Vendor, npc);
 
+    private static readonly int[] EndwalkerSharedFateRank3Achievements = [3022, 3023, 3024, 3025, 3026, 3027];
+    private static readonly int[] DawntrailSharedFateRank4Achievements = [3559, 3560, 3561, 3562, 3563, 3564];
+    private const long AchievementRequestCooldownMs = 5000;
+    private static long _lastAchievementRequestTick;
+
     /// <summary> Currencies in <see cref="VendorCurrencyGroup.Other"/> whose SpecialShop vendors are allowed to use the direct purchase flow. </summary>
     private static readonly HashSet<uint> DirectSpecialShopOtherCurrencyItemIds =
     [
@@ -115,7 +119,82 @@ public sealed class VendorPurchaseManager : IDisposable
             || entry.Group == VendorCurrencyGroup.Other && DirectSpecialShopOtherCurrencyItemIds.Contains(entry.CurrencyItemId))
         && vendor.MenuShopType == VendorMenuShopType.SpecialShop
         && vendor.ShopItemIndex >= 0
-        && vendor.SourceShopId != 0;
+        && vendor.SourceShopId != 0
+        && IsGemstoneTraderUnlocked(vendor);
+
+    private static bool IsGemstoneTraderUnlocked(VendorNpc vendor)
+        => vendor.NpcId switch
+        {
+            1027998 or 1027538 => AreShadowbringersCityGemstoneTradersUnlocked(),
+            1037055 or 1037304 => AreAllAchievementsCompleted(EndwalkerSharedFateRank3Achievements),
+            1038004 => IsQuestCompleted(69995),
+            1048383 or 1049082 => AreAllAchievementsCompleted(DawntrailSharedFateRank4Achievements),
+            _ => true,
+        };
+
+    private static unsafe bool AreShadowbringersCityGemstoneTradersUnlocked()
+    {
+        var uiState = UIState.Instance();
+        return uiState != null && uiState->IsUnlockLinkUnlockedOrQuestCompleted(69190)
+            && uiState->IsUnlockLinkUnlocked(81) && uiState->IsUnlockLinkUnlocked(83)
+            && uiState->IsUnlockLinkUnlocked(85) && uiState->IsUnlockLinkUnlocked(87)
+            && uiState->IsUnlockLinkUnlocked(89) && uiState->IsUnlockLinkUnlocked(91);
+    }
+
+    private static unsafe bool IsQuestCompleted(uint questId)
+    {
+        var uiState = UIState.Instance();
+        return uiState != null && uiState->IsUnlockLinkUnlockedOrQuestCompleted(questId);
+    }
+
+    private static unsafe bool AreAllAchievementsCompleted(ReadOnlySpan<int> achievementIds)
+    {
+        var achievement = Achievement.Instance();
+        if (achievement == null)
+        {
+            return false;
+        }
+
+        if (!achievement->IsLoaded())
+        {
+            if (achievement->State == Achievement.AchievementState.Invalid)
+            {
+                var now = Environment.TickCount64;
+                var previous = Volatile.Read(ref _lastAchievementRequestTick);
+                if (now - previous >= AchievementRequestCooldownMs
+                 && Interlocked.CompareExchange(ref _lastAchievementRequestTick, now, previous) == previous)
+                {
+                    if (Dalamud.Framework.IsInFrameworkUpdateThread)
+                    {
+                        achievement->RequestCompletedAchievements();
+                    }
+                    else
+                    {
+                        _ = Dalamud.Framework.RunOnFrameworkThread(() =>
+                        {
+                            var ach = Achievement.Instance();
+                            if (ach != null && ach->State == Achievement.AchievementState.Invalid)
+                            {
+                                ach->RequestCompletedAchievements();
+                            }
+                        });
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        foreach (var achievementId in achievementIds)
+        {
+            if (!achievement->IsComplete(achievementId))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool IsGrandCompanyPurchaseSupported(VendorNpc vendor)
         => vendor.MenuShopType == VendorMenuShopType.GrandCompanyShop
@@ -127,11 +206,11 @@ public sealed class VendorPurchaseManager : IDisposable
         {
             VendorShopType.GilShop => vendor.MenuShopType == VendorMenuShopType.GilShop,
             VendorShopType.SpecialCurrency =>
-                (vendor.MenuShopType == VendorMenuShopType.InclusionShop
+                vendor.MenuShopType == VendorMenuShopType.InclusionShop
                 && vendor.InclusionPageIndex >= 0
                 && vendor.ShopItemIndex >= 0
                 && vendor.SourceShopId != 0
-                || IsDirectSpecialShopPurchaseSupported(entry, vendor)),
+                || IsDirectSpecialShopPurchaseSupported(entry, vendor),
             VendorShopType.GrandCompanySeals => IsGrandCompanyPurchaseSupported(vendor),
             _ => false,
         };
@@ -186,28 +265,48 @@ public sealed class VendorPurchaseManager : IDisposable
 
         YesAlready.Lock();
         if (requestedQuantity > 1 && GetSinglePurchaseBatchReason(entry.ItemId) is { } singleBatchReason)
+        {
             GatherBuddy.Log.Debug($@"[VendorPurchaseManager] Forcing single-item purchase batches for {entry.ItemName} because it is an {singleBatchReason} item.");
+        }
+
         if (continueCurrentVendorInteraction)
+        {
             return;
+        }
         else
+        {
             GatherBuddy.Log.Information($"[VendorPurchaseManager] Starting {entry.ShopType} purchase of {requestedQuantity:N0}x {entry.ItemName} from {vendor.Name} (menu={vendor.MenuShopType}, shop={vendor.ShopId}, source={vendor.SourceShopId}, itemIndex={vendor.ShopItemIndex}, gc={vendor.GcRankIndex}/{vendor.GcCategoryIndex})");
+        }
+
         GatherBuddy.VendorNavigator.StartNavigation(location, continueCurrentVendorInteraction);
     }
 
     public void Update()
     {
         if (_request == null || _state == State.Idle)
+        {
             return;
+        }
 
         try
         {
             switch (_state)
             {
-                case State.WaitingForNavigation:       UpdateWaitingForNavigation();       break;
-                case State.OpeningShop:                UpdateOpeningShop();                break;
-                case State.PurchasingItem:             UpdatePurchasingItem();             break;
-                case State.ConfirmingPurchase:         UpdateConfirmingPurchase();         break;
-                case State.WaitingForPurchaseComplete: UpdateWaitingForPurchaseComplete(); break;
+                case State.WaitingForNavigation:
+                UpdateWaitingForNavigation();
+                break;
+                case State.OpeningShop:
+                UpdateOpeningShop();
+                break;
+                case State.PurchasingItem:
+                UpdatePurchasingItem();
+                break;
+                case State.ConfirmingPurchase:
+                UpdateConfirmingPurchase();
+                break;
+                case State.WaitingForPurchaseComplete:
+                UpdateWaitingForPurchaseComplete();
+                break;
             }
         }
         catch (Exception ex)
@@ -256,7 +355,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private uint GetDesiredBatchQuantity(uint remainingQuantity)
     {
         if (_request == null || remainingQuantity == 0)
+        {
             return 0;
+        }
 
         var requiresSinglePurchaseBatch = RequiresSinglePurchaseBatch(_request.ItemId);
         return Math.Min(remainingQuantity, requiresSinglePurchaseBatch ? 1u : MaxPurchaseBatchSize);
@@ -265,12 +366,16 @@ public sealed class VendorPurchaseManager : IDisposable
     private bool TryPrepareBatchQuantity(uint remainingQuantity)
     {
         if (_request == null)
+        {
             return false;
+        }
 
         _currentBatchQuantity = 0;
         var desiredBatchQuantity = GetDesiredBatchQuantity(remainingQuantity);
         if (desiredBatchQuantity == 0)
+        {
             return false;
+        }
 
         if (_request.Cost == 0)
         {
@@ -300,7 +405,9 @@ public sealed class VendorPurchaseManager : IDisposable
         bool wasLimitedByScripReserve)
     {
         if (_request == null)
+        {
             return;
+        }
 
         var remainingQuantity = GetRemainingQuantity();
         var message = wasLimitedByScripReserve
@@ -341,7 +448,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private void BeginNextBatch()
     {
         if (_request == null)
+        {
             return;
+        }
 
         _currentBatchQuantity = 0;
         _interactionAttempts = 0;
@@ -359,17 +468,23 @@ public sealed class VendorPurchaseManager : IDisposable
     private bool TryAdvancePurchaseProgress()
     {
         if (_request == null || _currentBatchQuantity == 0)
+        {
             return false;
+        }
 
         var currentCount = CountItemOnCharacter(_request.ItemId);
         var batchIncrease = currentCount - _ownedCountBeforePurchase;
         if (batchIncrease <= 0)
+        {
             return false;
+        }
 
         var purchasedThisBatch = (uint)batchIncrease;
         purchasedThisBatch = Math.Min(purchasedThisBatch, Math.Min(_currentBatchQuantity, GetRemainingQuantity()));
         if (purchasedThisBatch == 0)
+        {
             return false;
+        }
 
         _completedQuantity += purchasedThisBatch;
 
@@ -386,7 +501,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private void UpdateWaitingForNavigation()
     {
         if (_request == null)
+        {
             return;
+        }
 
         var navigator = GatherBuddy.VendorNavigator;
         if (navigator.IsFailed)
@@ -396,7 +513,9 @@ public sealed class VendorPurchaseManager : IDisposable
         }
 
         if (!navigator.IsReadyToPurchase)
+        {
             return;
+        }
 
         _state = State.OpeningShop;
         _stateStartTime = DateTime.UtcNow;
@@ -408,10 +527,12 @@ public sealed class VendorPurchaseManager : IDisposable
     private unsafe void UpdateOpeningShop()
     {
         if (_request == null || !GenericHelpers.IsScreenReady())
+        {
             return;
+        }
 
         if (_request.ShopType == VendorShopType.GilShop
-         && GenericHelpers.TryGetAddonByName("Shop", out AtkUnitBase* gilShop)
+         && GenericHelpers.TryGetAddonByName("Shop", out var gilShop)
          && gilShop->IsVisible)
         {
             _state = State.PurchasingItem;
@@ -422,7 +543,7 @@ public sealed class VendorPurchaseManager : IDisposable
         }
 
         if (_request.ShopType == VendorShopType.SpecialCurrency
-         && GenericHelpers.TryGetAddonByName("InclusionShop", out AtkUnitBase* inclusionShop)
+         && GenericHelpers.TryGetAddonByName("InclusionShop", out var inclusionShop)
          && inclusionShop->IsVisible)
         {
             _state = State.PurchasingItem;
@@ -433,7 +554,7 @@ public sealed class VendorPurchaseManager : IDisposable
         }
 
         if (_request.ShopType == VendorShopType.GrandCompanySeals
-         && GenericHelpers.TryGetAddonByName("GrandCompanyExchange", out AtkUnitBase* grandCompanyExchange)
+         && GenericHelpers.TryGetAddonByName("GrandCompanyExchange", out var grandCompanyExchange)
          && grandCompanyExchange->IsVisible)
         {
             _state = State.PurchasingItem;
@@ -446,7 +567,7 @@ public sealed class VendorPurchaseManager : IDisposable
         if (_request.ShopType == VendorShopType.SpecialCurrency
          && _request.Vendor.MenuShopType == VendorMenuShopType.SpecialShop)
         {
-            if (GenericHelpers.TryGetAddonByName("ShopExchangeItem", out AtkUnitBase* itemExchange) && itemExchange->IsVisible)
+            if (GenericHelpers.TryGetAddonByName("ShopExchangeItem", out var itemExchange) && itemExchange->IsVisible)
             {
                 _state = State.PurchasingItem;
                 _stateStartTime = DateTime.UtcNow;
@@ -455,7 +576,7 @@ public sealed class VendorPurchaseManager : IDisposable
                 return;
             }
 
-            if (GenericHelpers.TryGetAddonByName("ShopExchangeCurrency", out AtkUnitBase* currencyExchange) && currencyExchange->IsVisible)
+            if (GenericHelpers.TryGetAddonByName("ShopExchangeCurrency", out var currencyExchange) && currencyExchange->IsVisible)
             {
                 _state = State.PurchasingItem;
                 _stateStartTime = DateTime.UtcNow;
@@ -465,7 +586,13 @@ public sealed class VendorPurchaseManager : IDisposable
             }
         }
 
-        if ((DateTime.UtcNow - _lastActionTime) >= ActionThrottle)
+        if (DateTime.UtcNow - _stateStartTime > ShopOpenTimeout)
+        {
+            Fail($"为 {_request.ItemName} 打开 {_request.Vendor.Name} 的 {DescribeShopLabel(_request)} 超时");
+            return;
+        }
+
+        if (DateTime.UtcNow - _lastActionTime >= ActionThrottle)
         {
             if (VendorInteractionHelper.TryClickTalk())
             {
@@ -477,7 +604,6 @@ public sealed class VendorPurchaseManager : IDisposable
             if (VendorInteractionHelper.TrySelectShopOption(_request.Vendor, out var selectionError))
             {
                 _lastActionTime = DateTime.UtcNow;
-                _stateStartTime = DateTime.UtcNow;
                 _statusText = $"正在选择 {_request.ItemName} 的商人路线";
                 return;
             }
@@ -489,29 +615,18 @@ public sealed class VendorPurchaseManager : IDisposable
             }
         }
 
-        if (_interactionAttempts == 0 || (DateTime.UtcNow - _lastActionTime) >= InteractionCooldown)
+        if (_interactionAttempts < MaxInteractionTries && DateTime.UtcNow - _lastActionTime >= InteractionCooldown)
         {
-            if (AttemptVendorInteraction("正在打开商店"))
-                return;
-        }
-
-        if ((DateTime.UtcNow - _stateStartTime) > ShopOpenTimeout)
-        {
-            if (_interactionAttempts >= MaxInteractionTries)
-            {
-                Fail($"为 {_request.ItemName} 打开 {_request.Vendor.Name} 的 {DescribeShopLabel(_request)} 超时");
-                return;
-            }
-
-            AttemptVendorInteraction("正在重试商店交互");
-            _stateStartTime = DateTime.UtcNow;
+            AttemptVendorInteraction();
         }
     }
 
     private unsafe void UpdatePurchasingItem()
     {
         if (_request == null)
+        {
             return;
+        }
 
         var remainingQuantity = GetRemainingQuantity();
         if (remainingQuantity == 0)
@@ -532,27 +647,42 @@ public sealed class VendorPurchaseManager : IDisposable
             return;
         }
 
-        if (!GenericHelpers.TryGetAddonByName("Shop", out AtkUnitBase* shop))
+        if (!GenericHelpers.TryGetAddonByName("Shop", out var shop))
         {
-            if ((DateTime.UtcNow - _stateStartTime) > ShopOpenTimeout)
+            if (DateTime.UtcNow - _stateStartTime > ShopOpenTimeout)
+            {
                 Fail($"在选择 {_request.ItemName} 之前金币商店已关闭");
+            }
+
             return;
         }
 
-        if ((DateTime.UtcNow - _lastActionTime) < ActionThrottle)
+        if (DateTime.UtcNow - _lastActionTime < ActionThrottle)
+        {
             return;
+        }
 
         var reader = new VendorGilShopReader(shop);
-        var targetItem = reader.Items.FirstOrDefault(item => item.ItemId == _request.ItemId);
+        var targetItem = reader.Items.Find(item => item.ItemId == _request.ItemId);
         if (targetItem == null)
         {
             Fail($"在 {_request.Vendor.Name} 的金币商店中找不到 {_request.ItemName}");
             return;
         }
         if (!TryPrepareBatchQuantity(remainingQuantity))
+        {
             return;
+        }
+
         _ownedCountBeforePurchase = CountItemOnCharacter(_request.ItemId);
-        Callback.Fire(shop, true, 0, targetItem.Index, _currentBatchQuantity, 0);
+        var values = stackalloc AtkValue[]
+        {
+            new() { Type = AtkValueType.Int, Int = 0 },
+            new() { Type = AtkValueType.Int, Int = (int)targetItem.Index },
+            new() { Type = AtkValueType.Int, Int = (int)_currentBatchQuantity },
+            default,
+        };
+        shop->FireCallback(4, values, true);
 
         _state = State.ConfirmingPurchase;
         _stateStartTime = DateTime.UtcNow;
@@ -564,7 +694,9 @@ public sealed class VendorPurchaseManager : IDisposable
     {
         failureMessage = null;
         if (_request == null)
+        {
             return false;
+        }
 
         if (_inclusionRecoverySubPageCandidates == null)
         {
@@ -575,13 +707,19 @@ public sealed class VendorPurchaseManager : IDisposable
         }
 
         if (TrySelectNextInclusionRecoverySubPage(out failureMessage))
+        {
             return true;
+        }
 
         if (failureMessage != null)
+        {
             return false;
+        }
 
         if (_inclusionRecoverySubPageCandidates != null && _inclusionRecoverySubPageCandidateIndex < _inclusionRecoverySubPageCandidates.Count)
+        {
             return true;
+        }
 
         failureMessage = BuildInclusionRecoveryFailureMessage();
         return false;
@@ -591,7 +729,9 @@ public sealed class VendorPurchaseManager : IDisposable
     {
         failureMessage = null;
         if (_request == null || _inclusionRecoverySubPageCandidates == null)
+        {
             return false;
+        }
 
         while (_inclusionRecoverySubPageCandidateIndex < _inclusionRecoverySubPageCandidates.Count)
         {
@@ -623,7 +763,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private void ClearInclusionSubPageRecovery(int liveItemIndex)
     {
         if (_request == null || _inclusionRecoverySubPageCandidates == null)
+        {
             return;
+        }
 
         GatherBuddy.Log.Debug($"[VendorPurchaseManager] Found requested item {_request.ItemId} on fallback InclusionShop page={GetDisplayInclusionPageIndex()} subpage={DescribeInclusionSubPageIndex(_activeInclusionSubPageIndex)} liveIndex={liveItemIndex}.");
         _inclusionRecoverySubPageCandidates = null;
@@ -633,10 +775,12 @@ public sealed class VendorPurchaseManager : IDisposable
     private string BuildInclusionRecoveryFailureMessage()
     {
         if (_request == null)
+        {
             return "无法恢复综合商店物品选择";
+        }
 
         var scannedSubPages = 1 + _inclusionRecoverySubPageCandidateIndex;
-        var visibleRows     = VendorInteractionHelper.DescribeVisibleInclusionShopItems();
+        var visibleRows = VendorInteractionHelper.DescribeVisibleInclusionShopItems();
         GatherBuddy.Log.Error($"[VendorPurchaseManager] Failed to find requested item {_request.ItemId} after scanning {scannedSubPages} InclusionShop subpages on page={GetDisplayInclusionPageIndex()}. Last checked subpage={DescribeInclusionSubPageIndex(_activeInclusionSubPageIndex)}. Visible rows: {visibleRows}");
         return $"在扫描页面 {GetDisplayInclusionPageIndex()} 的 {scannedSubPages} 个子页面后，在 {_request.Vendor.Name} 的综合商店中找不到 {_request.ItemName}";
     }
@@ -655,17 +799,23 @@ public sealed class VendorPurchaseManager : IDisposable
     {
         var upperBound = Math.Max(knownSubPageCount, Math.Max(expectedSubPageIndex, currentSubPageIndex));
         if (upperBound <= 0)
+        {
             upperBound = 3;
+        }
         else if (knownSubPageCount <= 0)
+        {
             upperBound += 3;
+        }
 
         var candidates = new List<int>();
-        var seen       = new HashSet<int>();
+        var seen = new HashSet<int>();
 
         void AddCandidate(int subPageIndex)
         {
             if (subPageIndex <= 0 || subPageIndex > upperBound || subPageIndex == currentSubPageIndex || !seen.Add(subPageIndex))
+            {
                 return;
+            }
 
             candidates.Add(subPageIndex);
         }
@@ -680,7 +830,9 @@ public sealed class VendorPurchaseManager : IDisposable
         }
 
         for (var subPageIndex = 1; subPageIndex <= upperBound; subPageIndex++)
+        {
             AddCandidate(subPageIndex);
+        }
 
         return candidates;
     }
@@ -688,7 +840,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private unsafe void UpdatePurchasingDirectSpecialShopItem()
     {
         if (_request == null)
+        {
             return;
+        }
 
         if (_request.Vendor.ShopItemIndex < 0)
         {
@@ -697,29 +851,44 @@ public sealed class VendorPurchaseManager : IDisposable
         }
 
         var activeAddonName = string.Empty;
-        if (GenericHelpers.TryGetAddonByName("ShopExchangeItem", out AtkUnitBase* itemShop) && itemShop->IsVisible)
+        if (GenericHelpers.TryGetAddonByName("ShopExchangeItem", out var itemShop) && itemShop->IsVisible)
+        {
             activeAddonName = "ShopExchangeItem";
-        else if (GenericHelpers.TryGetAddonByName("ShopExchangeCurrency", out AtkUnitBase* currencyShop) && currencyShop->IsVisible)
+        }
+        else if (GenericHelpers.TryGetAddonByName("ShopExchangeCurrency", out var currencyShop) && currencyShop->IsVisible)
+        {
             activeAddonName = "ShopExchangeCurrency";
+        }
 
         if (activeAddonName.Length == 0)
         {
-            if ((DateTime.UtcNow - _stateStartTime) > ShopOpenTimeout)
+            if (DateTime.UtcNow - _stateStartTime > ShopOpenTimeout)
+            {
                 Fail($"在选择 {_request.ItemName} 之前直接特殊商店已关闭");
+            }
+
             return;
         }
 
-        if ((DateTime.UtcNow - _lastActionTime) < ActionThrottle)
+        if (DateTime.UtcNow - _lastActionTime < ActionThrottle)
+        {
             return;
+        }
 
         var remainingQuantity = GetRemainingQuantity();
         if (!TryPrepareBatchQuantity(remainingQuantity))
+        {
             return;
+        }
+
         _ownedCountBeforePurchase = CountItemOnCharacter(_request.ItemId);
         if (!VendorInteractionHelper.TrySelectSpecialShopItem(_request.Vendor.ShopItemIndex, _request.ItemId, _currentBatchQuantity, out var itemError))
         {
             if (itemError != null)
+            {
                 Fail(itemError);
+            }
+
             return;
         }
 
@@ -732,7 +901,10 @@ public sealed class VendorPurchaseManager : IDisposable
     private unsafe void UpdatePurchasingSpecialCurrencyItem()
     {
         if (_request == null)
+        {
             return;
+        }
+
         if (_request.Vendor.MenuShopType == VendorMenuShopType.SpecialShop)
         {
             UpdatePurchasingDirectSpecialShopItem();
@@ -745,15 +917,20 @@ public sealed class VendorPurchaseManager : IDisposable
             return;
         }
 
-        if (!GenericHelpers.TryGetAddonByName("InclusionShop", out AtkUnitBase* shop) || !shop->IsVisible)
+        if (!GenericHelpers.TryGetAddonByName("InclusionShop", out var shop) || !shop->IsVisible)
         {
-            if ((DateTime.UtcNow - _stateStartTime) > ShopOpenTimeout)
+            if (DateTime.UtcNow - _stateStartTime > ShopOpenTimeout)
+            {
                 Fail($"在选择 {_request.ItemName} 之前综合商店已关闭");
+            }
+
             return;
         }
 
-        if ((DateTime.UtcNow - _lastActionTime) < ActionThrottle)
+        if (DateTime.UtcNow - _lastActionTime < ActionThrottle)
+        {
             return;
+        }
 
         if (!_inclusionPageSelected && _request.Vendor.InclusionPageIndex >= 0)
         {
@@ -794,7 +971,9 @@ public sealed class VendorPurchaseManager : IDisposable
             if (visibleItemError != null)
             {
                 if (TryRecoverMissingInclusionShopItem(out var recoveryError))
+                {
                     return;
+                }
 
                 Fail(recoveryError ?? visibleItemError);
             }
@@ -803,12 +982,18 @@ public sealed class VendorPurchaseManager : IDisposable
 
         var remainingQuantity = GetRemainingQuantity();
         if (!TryPrepareBatchQuantity(remainingQuantity))
+        {
             return;
+        }
+
         _ownedCountBeforePurchase = CountItemOnCharacter(_request.ItemId);
         if (!VendorInteractionHelper.TrySelectInclusionShopItem(_request.Vendor.ShopItemIndex, _request.ItemId, _currentBatchQuantity, out var itemError))
         {
             if (itemError != null)
+            {
                 Fail(itemError);
+            }
+
             return;
         }
 
@@ -822,17 +1007,24 @@ public sealed class VendorPurchaseManager : IDisposable
     private unsafe void UpdatePurchasingGrandCompanyItem()
     {
         if (_request == null)
-            return;
-
-        if (!GenericHelpers.TryGetAddonByName("GrandCompanyExchange", out AtkUnitBase* shop) || !shop->IsVisible)
         {
-            if ((DateTime.UtcNow - _stateStartTime) > ShopOpenTimeout)
-                Fail($"在选择 {_request.ItemName} 之前国防联军商店已关闭");
             return;
         }
 
-        if ((DateTime.UtcNow - _lastActionTime) < ActionThrottle)
+        if (!GenericHelpers.TryGetAddonByName("GrandCompanyExchange", out var shop) || !shop->IsVisible)
+        {
+            if (DateTime.UtcNow - _stateStartTime > ShopOpenTimeout)
+            {
+                Fail($"在选择 {_request.ItemName} 之前国防联军商店已关闭");
+            }
+
             return;
+        }
+
+        if (DateTime.UtcNow - _lastActionTime < ActionThrottle)
+        {
+            return;
+        }
 
         if (!_gcRankSelected)
         {
@@ -902,19 +1094,24 @@ public sealed class VendorPurchaseManager : IDisposable
         var currentSealCurrencyItemId = GetGrandCompanySealCurrencyItemId(currentGrandCompanyId);
         if (_request.CurrencyItemId != 0 && currentSealCurrencyItemId != 0 && _request.CurrencyItemId != currentSealCurrencyItemId)
         {
-            Fail($"{_request.ItemName} is not sold by the current Grand Company.");
+            Fail($"当前所属的大国防联军不出售「{_request.ItemName}」。");
             return;
         }
         var remainingQuantity = GetRemainingQuantity();
         if (!TryPrepareBatchQuantity(remainingQuantity))
+        {
             return;
+        }
 
         _ownedCountBeforePurchase = CountItemOnCharacter(_request.ItemId);
         if (!VendorInteractionHelper.TrySelectGrandCompanyItem(_request.ItemId, _currentBatchQuantity, GetCurrentGrandCompanyRank(currentGrandCompanyId),
                 out var selectedQuantity, out var opensCurrencyExchange, out var itemError))
         {
             if (itemError != null)
+            {
                 Fail(itemError);
+            }
+
             return;
         }
 
@@ -931,12 +1128,16 @@ public sealed class VendorPurchaseManager : IDisposable
     private void UpdateConfirmingPurchase()
     {
         if (_request == null)
+        {
             return;
+        }
 
         if (_request.ShopType == VendorShopType.GrandCompanySeals && !_grandCompanyQuantityPrepared)
         {
-            if ((DateTime.UtcNow - _lastActionTime) < ActionThrottle)
+            if (DateTime.UtcNow - _lastActionTime < ActionThrottle)
+            {
                 return;
+            }
 
             if (VendorInteractionHelper.TrySetGrandCompanyExchangeQuantity(_currentBatchQuantity, out var quantityError))
             {
@@ -953,7 +1154,7 @@ public sealed class VendorPurchaseManager : IDisposable
             }
         }
 
-        if ((DateTime.UtcNow - _lastActionTime) >= ActionThrottle && VendorInteractionHelper.TryConfirmPurchase())
+        if (DateTime.UtcNow - _lastActionTime >= ActionThrottle && VendorInteractionHelper.TryConfirmPurchase())
         {
             _state = State.WaitingForPurchaseComplete;
             _stateStartTime = DateTime.UtcNow;
@@ -963,21 +1164,29 @@ public sealed class VendorPurchaseManager : IDisposable
         }
 
         if (TryAdvancePurchaseProgress())
+        {
             return;
+        }
 
-        if ((DateTime.UtcNow - _stateStartTime) > ConfirmTimeout)
+        if (DateTime.UtcNow - _stateStartTime > ConfirmTimeout)
+        {
             Fail($"等待 {_request.ItemName} 购买确认超时");
+        }
     }
 
     private void UpdateWaitingForPurchaseComplete()
     {
         if (_request == null)
+        {
             return;
+        }
 
         if (TryAdvancePurchaseProgress())
+        {
             return;
+        }
 
-        var shouldAttemptReconfirm = (DateTime.UtcNow - _lastActionTime) >= ActionThrottle;
+        var shouldAttemptReconfirm = DateTime.UtcNow - _lastActionTime >= ActionThrottle;
         var reConfirmed = shouldAttemptReconfirm
             && (_request.ShopType == VendorShopType.GrandCompanySeals
                 ? VendorInteractionHelper.TryConfirmYesNo()
@@ -988,29 +1197,34 @@ public sealed class VendorPurchaseManager : IDisposable
             return;
         }
 
-        if ((DateTime.UtcNow - _stateStartTime) > PurchaseTimeout)
+        if (DateTime.UtcNow - _stateStartTime > PurchaseTimeout)
+        {
             Fail($"等待 {_request.ItemName} 添加到背包或兵装库超时");
+        }
     }
 
-    private bool AttemptVendorInteraction(string reason)
+    private void AttemptVendorInteraction()
     {
         if (_request == null)
-            return false;
+        {
+            return;
+        }
 
         _interactionAttempts++;
         _lastActionTime = DateTime.UtcNow;
 
-        if (!VendorInteractionHelper.TryInteractWithTarget(_request.Location))
-            return false;
-
-        _statusText = $"{reason} with {_request.Vendor.Name}";
-        return true;
+        if (VendorInteractionHelper.TryInteractWithTarget(_request.Location))
+        {
+            _statusText = $"正在打开 {_request.Vendor.Name} 的商店";
+        }
     }
 
     private void Complete(string message)
     {
         if (_request == null)
+        {
             return;
+        }
 
         GatherBuddy.Log.Information($"[VendorPurchaseManager] {message}");
         Communicator.Print($"[GatherBuddyReborn] {message}");
@@ -1030,7 +1244,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private void CompletePartially(string message, bool wasLimitedByScripReserve = false, bool wasLimitedByCurrency = false)
     {
         if (_request == null)
+        {
             return;
+        }
 
         if (wasLimitedByScripReserve)
         {
@@ -1058,7 +1274,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private void Skip(string message, bool wasLimitedByScripReserve = false)
     {
         if (_request == null)
+        {
             return;
+        }
 
         GatherBuddy.Log.Warning($"[VendorPurchaseManager] {message}");
         var result = new PurchaseResult(
@@ -1077,7 +1295,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private void Fail(string message, bool wasLimitedByCurrency = false)
     {
         if (_request == null)
+        {
             return;
+        }
 
         GatherBuddy.Log.Error($"[VendorPurchaseManager] {message}");
         Communicator.PrintError($"[GatherBuddyReborn] {message}");
@@ -1098,7 +1318,10 @@ public sealed class VendorPurchaseManager : IDisposable
     private void ResetState()
     {
         if (_request != null)
+        {
             VendorInteractionHelper.ResetShopSelectionState(_request.Vendor);
+        }
+
         GatherBuddy.VendorNavigator.Stop();
         YesAlready.Unlock();
 
@@ -1125,15 +1348,15 @@ public sealed class VendorPurchaseManager : IDisposable
     private static string DescribeShopLabel(VendorPurchaseRequest request)
         => request.ShopType switch
         {
-            VendorShopType.GilShop         => "金币商店",
+            VendorShopType.GilShop => "金币商店",
             VendorShopType.GrandCompanySeals => "国防联军商店",
             VendorShopType.SpecialCurrency => request.Vendor.MenuShopType switch
             {
                 VendorMenuShopType.InclusionShop => "综合商店",
-                VendorMenuShopType.SpecialShop   => "特殊商店",
-                _                                => "特殊货币商店",
+                VendorMenuShopType.SpecialShop => "特殊商店",
+                _ => "特殊货币商店",
             },
-            _                              => "商店",
+            _ => "商店",
         };
 
     private static unsafe byte GetCurrentGrandCompanyId()
@@ -1145,7 +1368,9 @@ public sealed class VendorPurchaseManager : IDisposable
     private static unsafe uint GetCurrentGrandCompanyRank(byte grandCompanyId)
     {
         if (grandCompanyId == 0)
+        {
             return 0;
+        }
 
         var playerState = PlayerState.Instance();
         return playerState == null || playerState->GrandCompany != grandCompanyId

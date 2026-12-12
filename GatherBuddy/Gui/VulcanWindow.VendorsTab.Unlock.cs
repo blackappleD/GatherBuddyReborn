@@ -6,6 +6,7 @@ using Dalamud.Interface.Colors;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using Lumina.Excel.Sheets;
+using RebornMaterial;
 
 namespace GatherBuddy.Gui;
 
@@ -69,19 +70,18 @@ public partial class VulcanWindow
     private const string VendorHideLearnedLabel = "隐藏已学习";
 
     private static float GetVendorHideLearnedToggleWidth()
-        => ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(VendorHideLearnedLabel).X;
+        => M3Widgets.ChipWidth(VendorHideLearnedLabel, FontAwesomeIcon.EyeSlash);
 
     private void DrawVendorHideLearnedToggle()
     {
         var hideLearned = GatherBuddy.Config.VendorHideLearnedItems;
-        if (ImGui.Checkbox($"{VendorHideLearnedLabel}##vendorHideLearned", ref hideLearned))
+        if (M3Widgets.Chip("##vendorHideLearned", VendorHideLearnedLabel, hideLearned, FontAwesomeIcon.EyeSlash,
+                "隐藏已学习的传承录、坐骑、宠物、灵魂碎晶等物品。\n辅助职业的学习状态只能在新月岛内读取，岛外不会隐藏灵魂碎晶。"))
         {
-            GatherBuddy.Config.VendorHideLearnedItems = hideLearned;
+            GatherBuddy.Config.VendorHideLearnedItems = !hideLearned;
             GatherBuddy.Config.Save();
             _vendorFilterDirty = true;
         }
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("隐藏已学习的传承录、坐骑、宠物、灵魂碎晶等物品。\n辅助职业的学习状态只能在新月岛内读取，岛外不会隐藏灵魂碎晶。");
     }
 
     private static VendorUnlockStatus DrawVendorUnlockStatus(Item item)

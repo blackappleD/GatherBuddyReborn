@@ -1,6 +1,9 @@
-using System.Collections.Generic;
+// blackappleD fork: the fork-specific code in this file still uses LINQ, which upstream bans via BannedApiAnalyzers.
+#pragma warning disable RS0030
 using System.Linq;
+using GatherBuddy.Utilities;
 using Lumina.Excel.Sheets;
+using System.Collections.Generic;
 
 namespace GatherBuddy.Crafting;
 
@@ -10,12 +13,11 @@ public static class CraftingListQueueBuilder
         => CreateExpandedQueue(list, list.CreatePlan(useRetainerCraftableAvailability));
     public static List<CraftingListItem> CreateGroupedQueue(CraftingListPlan plan)
         => GetRecipesInDependencyOrder(plan.Recipes, plan.OriginalRecipes)
-            .Select(item => new CraftingListItem(item.RecipeId, item.Quantity)
+            .ConvertAll(item => new CraftingListItem(item.RecipeId, item.Quantity)
             {
                 IsOriginalRecipe = item.IsOriginalRecipe,
                 OutputQuality = item.OutputQuality,
-            })
-            .ToList();
+            });
 
     public static List<CraftingListItem> CreateExpandedQueue(CraftingListDefinition list, CraftingListPlan plan)
     {
@@ -25,11 +27,13 @@ public static class CraftingListQueueBuilder
         foreach (var recipeItem in sortedRecipes)
         {
             var isOriginal = recipeItem.IsOriginalRecipe;
-            var originalItem = isOriginal ? list.Recipes.FirstOrDefault(r => r.RecipeId == recipeItem.RecipeId) : null;
+            var originalItem = isOriginal ? list.Recipes.Find(r => r.RecipeId == recipeItem.RecipeId) : null;
             var recipeOptions = list.GetRecipeOptions(recipeItem.RecipeId, isOriginal);
             var recipeData = RecipeManager.GetRecipe(recipeItem.RecipeId);
             if (!recipeData.HasValue)
+            {
                 continue;
+            }
 
             var requireHQOutput = !isOriginal && recipeItem.OutputQuality == PlannedOutputQuality.HQ;
             var requireNQOutput = !isOriginal && recipeItem.OutputQuality == PlannedOutputQuality.NQ;
@@ -56,7 +60,9 @@ public static class CraftingListQueueBuilder
                 queueItem.Options.Skipping = recipeOptions.Skipping;
 
                 if (isOriginal && originalItem != null)
+                {
                     queueItem.ConsumableOverrides = originalItem.ConsumableOverrides.Clone();
+                }
 
                 var craftSettings = isOriginal
                     ? originalItem?.CraftSettings
@@ -89,10 +95,14 @@ public static class CraftingListQueueBuilder
     {
         var settings = CraftingQualityPolicyResolver.BuildEffectiveSettings(recipe, sourceSettings, useAllHQByDefault, forcePreferNQ);
         if (settings == null && (effectiveMacroId != null || effectiveSolverOverride != SolverOverrideMode.Default))
+        {
             settings = new RecipeCraftSettings();
+        }
 
         if (settings == null)
+        {
             return null;
+        }
 
         settings.SelectedMacroId = effectiveMacroId;
         settings.SolverOverride = effectiveSolverOverride;
@@ -104,10 +114,12 @@ public static class CraftingListQueueBuilder
     {
         var isSpecific = settings != null
             && (settings.MacroMode == MacroOverrideMode.Specific
-                || (settings.MacroMode == MacroOverrideMode.Inherit
-                    && (!string.IsNullOrEmpty(settings.SelectedMacroId) || settings.SolverOverride != SolverOverrideMode.Default)));
+                || settings.MacroMode == MacroOverrideMode.Inherit
+                    && (!string.IsNullOrEmpty(settings.SelectedMacroId) || settings.SolverOverride != SolverOverrideMode.Default));
         if (isSpecific)
+        {
             return (settings?.SelectedMacroId, settings?.SolverOverride ?? SolverOverrideMode.Default);
+        }
 
         return isPrecraft
             ? (list.DefaultPrecraftMacroId, list.DefaultPrecraftSolverOverride)
@@ -116,46 +128,54 @@ public static class CraftingListQueueBuilder
 
     private static List<CraftingListItem> GetRecipesInDependencyOrder(List<CraftingListItem> recipes, List<CraftingListItem> originalRecipesList)
     {
-        var precrafts = recipes.Where(recipe => !recipe.IsOriginalRecipe).ToList();
+        var precrafts = recipes.FindAll(recipe => !recipe.IsOriginalRecipe);
         var finalProducts = new List<CraftingListItem>(originalRecipesList);
         var sortedPrecrafts = new List<CraftingListItem>();
         var processed = new HashSet<uint>();
 
-        var precraftsByJob = precrafts
-            .GroupBy(r => RecipeManager.GetRecipe(r.RecipeId)?.CraftType.RowId ?? uint.MaxValue)
-            .OrderBy(g => g.Key);
+        var precraftsByJob = GroupByCraftType(precrafts);
 
         foreach (var jobGroup in precraftsByJob)
         {
-            foreach (var recipeItem in jobGroup.ToList())
+            foreach (var recipeItem in jobGroup.Items)
+            {
                 ProcessRecipeWithDependencies(recipeItem, precrafts, processed, sortedPrecrafts);
+            }
         }
 
         var result = new List<CraftingListItem>();
         var attachedFinalRecipeIds = new HashSet<uint>();
-        var finalProductsByRecipeId = finalProducts.ToDictionary(recipe => recipe.RecipeId);
+        var finalProductsByRecipeId = new Dictionary<uint, CraftingListItem>(finalProducts.Count);
+        foreach (var recipe in finalProducts)
+        {
+            finalProductsByRecipeId.Add(recipe.RecipeId, recipe);
+        }
 
         foreach (var precraft in sortedPrecrafts)
         {
             result.Add(precraft);
             if (!finalProductsByRecipeId.TryGetValue(precraft.RecipeId, out var finalProduct))
+            {
                 continue;
+            }
 
             result.Add(finalProduct);
             attachedFinalRecipeIds.Add(precraft.RecipeId);
         }
 
-        var sortedFinalProducts = finalProducts
-            .Where(recipe => !attachedFinalRecipeIds.Contains(recipe.RecipeId))
-            .GroupBy(r => RecipeManager.GetRecipe(r.RecipeId)?.CraftType.RowId ?? uint.MaxValue)
-            .OrderBy(g => g.Key)
-            .SelectMany(g => g)
-            .ToList();
-
-        foreach (var recipeItem in sortedFinalProducts)
-            result.Add(recipeItem);
+        foreach (var group in GroupByCraftType(finalProducts.FindAll(recipe => !attachedFinalRecipeIds.Contains(recipe.RecipeId))))
+        {
+            result.AddRange(group.Items);
+        }
 
         return result;
+    }
+
+    private static List<(uint Key, List<CraftingListItem> Items)> GroupByCraftType(List<CraftingListItem> recipes)
+    {
+        var groups = recipes.GroupInOrder(r => RecipeManager.GetRecipe(r.RecipeId)?.CraftType.RowId ?? uint.MaxValue);
+        groups.Sort(static (a, b) => a.Key.CompareTo(b.Key));
+        return groups;
     }
 
     private static void ProcessRecipeWithDependencies(
@@ -165,21 +185,29 @@ public static class CraftingListQueueBuilder
         List<CraftingListItem> result)
     {
         if (processed.Contains(recipeItem.RecipeId))
+        {
             return;
+        }
 
         var recipe = RecipeManager.GetRecipe(recipeItem.RecipeId);
         if (!recipe.HasValue)
+        {
             return;
+        }
 
         foreach (var (itemId, _) in RecipeManager.GetIngredients(recipe.Value))
         {
             var depRecipe = RecipeManager.GetRecipeForItem(itemId);
             if (!depRecipe.HasValue)
+            {
                 continue;
+            }
 
-            var depItem = allRecipes.FirstOrDefault(r => r.RecipeId == depRecipe.Value.RowId && !r.IsOriginalRecipe);
+            var depItem = allRecipes.Find(r => r.RecipeId == depRecipe.Value.RowId && !r.IsOriginalRecipe);
             if (depItem != null)
+            {
                 ProcessRecipeWithDependencies(depItem, allRecipes, processed, result);
+            }
         }
 
         processed.Add(recipeItem.RecipeId);

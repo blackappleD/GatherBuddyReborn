@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <LangVersion>preview</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
     <RootNamespace>GatherBuddy</RootNamespace>
@@ -8,7 +8,7 @@
     <!-- Keep the upstream version as the prefix and append a three-digit local revision.
          Example: upstream 7.5.0.4 + local revision 001 = 7.5.0.4001. -->
     <UpstreamVersion>7.5.0.5</UpstreamVersion>
-    <LocalRevision>019</LocalRevision>
+    <LocalRevision>020</LocalRevision>
     <Version>$(UpstreamVersion)$(LocalRevision)</Version>
     <Company>SoftOtter</Company>
     <Product>GatherBuddy</Product>
@@ -26,9 +26,15 @@
     <Platforms>x64</Platforms>
     <Name>GatherBuddy Reborn</Name>
     <Author>The Combat Reborn Team, blackappleD</Author>
-    <Description>Adds commands to simplify gathering by finding nodes and fish and their locations via item name and a UI to keep track of special uptime and weather conditions. Also automatically gathers items based on these conditions using lists that you specify. Automated gathering requires vnavmesh.</Description>
-    <Punchline>Simplify Gathering and Fishing to the extreme.</Punchline>
+    <Description>添加多种命令, 可按物品名称查找采集点、鱼类及其位置, 并提供界面追踪特殊刷新时间与天气条件, 还可基于指定清单和条件自动采集物品, 自动采集需要 NavReborn 或 vnavmesh</Description>
+    <Punchline>极致简化采集与钓鱼</Punchline>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
 	</PropertyGroup>
+
+  <Target Name="EnsureCnRebornMaterialSource" BeforeTargets="PrepareForBuild;CollectPackageReferences">
+    <Error Condition="!Exists('..\build-configuration\vendor\RebornMaterial\RebornMaterial\RebornMaterial.csproj')"
+           Text="Run scripts/Initialize-CnRebornMaterial.ps1 before restoring or building GatherBuddyReborn." />
+  </Target>
 
   <ItemGroup>
     <Compile Remove="AutoGather\GatheringTracker.cs" />
@@ -51,21 +57,26 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="CSCore" Version="1.2.1.2" />
+    <PackageReference Include="CSCore" Version="1.2.1.2" NoWarn="NU1701" />
     <PackageReference Include="Dalamud.NET.Sdk" Version="15.0.0" />
-    <PackageReference Include="LuminaSupplemental.Excel" Version="4.3.0" />
-    <PackageReference Include="MessagePack" Version="3.1.3" />
+    <PackageReference Include="LuminaSupplemental.Excel" Version="7.0.1" />
+    <PackageReference Include="MessagePack" Version="4.0.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <AdditionalFiles Include="BannedSymbols.txt" />
   </ItemGroup>
 
 	<ItemGroup>
 	  <ProjectReference Include="..\GatherBuddy.GameData\GatherBuddy.GameData.csproj" />
 	  <ProjectReference Include="..\GatherBuddy.Models\GatherBuddy.Models.csproj" />
-	  <ProjectReference Include="..\ElliLib\ElliLib.csproj" />
-	  <ProjectReference Include="..\ElliCon\ElliCon.csproj" />
+	  <ProjectReference Include="..\build-configuration\vendor\RebornMaterial\RebornMaterial\RebornMaterial.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>
 	  <Folder Include="AutoGather\Tasks\" />
+	  <Folder Include="RebornUI\" />
 	</ItemGroup>
 
 	<ItemGroup>
@@ -74,6 +85,17 @@
 
 	<ItemGroup>
 	  <EmbeddedResource Include="CustomInfo\fish_records.json" />
+	</ItemGroup>
+
+	<ItemGroup>
+	  <None Include="..\build-configuration\RebornMaterial.zh-CN.patch" Link="RebornMaterial.zh-CN.patch" CopyToOutputDirectory="PreserveNewest" />
+	  <EmbeddedResource Include="RebornUI\Images\*.png">
+	    <LogicalName>GatherBuddy.RebornUI.Images.%(Filename)%(Extension)</LogicalName>
+	  </EmbeddedResource>
+	</ItemGroup>
+
+	<ItemGroup>
+	  <PackageReference Update="DotNet.ReproducibleBuilds" Version="2.0.5" />
 	</ItemGroup>
 
 

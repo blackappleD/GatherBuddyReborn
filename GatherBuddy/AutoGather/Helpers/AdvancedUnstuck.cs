@@ -1,91 +1,58 @@
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin.Services;
-using GatherBuddy.Helpers;
+using GatherBuddy.AutoGather.Helpers;
 using GatherBuddy.CustomInfo;
+using GatherBuddy.Helpers;
+using GatherBuddy.Plugin;
 using System;
 using System.Numerics;
-using Dalamud.Game.ClientState.Conditions;
-using GatherBuddy.Utilities;
-using GatherBuddy.Plugin;
 
 namespace GatherBuddy.AutoGather.Movement
 {
     public sealed class AdvancedUnstuck : IDisposable
     {
         private const double UnstuckDuration = 1.0;
-        private const double CheckExpiration = 1.0;
-        private const float MinMovementDistance = 2.0f;
 
         private readonly OverrideMovement _movementController = new();
-        private DateTime _lastMovement;
+        private readonly NavigationProgress _progress = new();
         private DateTime _unstuckStart;
-        private DateTime _lastCheck;
         private DateTime _lastJumpAttempt;
-        private Vector3 _lastPosition;
 
         public bool IsRunning => _movementController.Enabled;
+
+        internal void ResetTracking() => _progress.Reset();
 
         public bool Check(Vector3 destination, bool isPathing)
         {
             if (IsRunning)
+            {
                 return false;
+            }
 
             var now = DateTime.Now;
 
-            //On cooldown or not navigating: disable tracking and reset
-            if (now.Subtract(_unstuckStart).TotalSeconds < GatherBuddy.Config.AutoGatherConfig.NavResetCooldown
-                || destination == default)
+            if (destination == default || !isPathing || (now - _unstuckStart).TotalSeconds < GatherBuddy.Config.AutoGatherConfig.NavResetCooldown)
             {
-                _lastCheck = DateTime.MinValue;
+                ResetTracking();
                 return true;
             }
 
-            var lastCheck = _lastCheck;
-            _lastCheck = now;
-
-            //Tracking wasn't active for 1 second or was reset: restart tracking from the current position
-            if (now.Subtract(lastCheck).TotalSeconds > CheckExpiration)
+            var stationarySeconds = _progress.Observe(Player.Position, Environment.TickCount64);
+            if (stationarySeconds > GatherBuddy.Config.AutoGatherConfig.NavResetThreshold)
             {
-                _lastPosition = Player.Position;
-                _lastMovement = now;
-                return true;
+                GatherBuddy.Log.Warning($"高级脱困: 角色连续 {stationarySeconds:F1} 秒停留在 {Player.Position}");
+                ResetTracking();
+                if ((now - _lastJumpAttempt).TotalSeconds > GatherBuddy.Config.AutoGatherConfig.NavResetCooldown * 2.0 && IsJumpPossible())
+                {
+                    _lastJumpAttempt = now;
+                    Jump();
+                }
+                else
+                {
+                    Start();
+                }
             }
 
-            //vnavmesh is moving...
-            if (isPathing)
-            {
-                //...and quite fast: update current position
-                if (_lastPosition.DistanceToPlayer() >= MinMovementDistance)
-                {
-                    _lastPosition = Player.Position;
-                    _lastMovement = now;
-                }
-                //...but not fast enough: unstuck
-                else if (now.Subtract(_lastMovement).TotalSeconds > GatherBuddy.Config.AutoGatherConfig.NavResetThreshold)
-                {
-                    GatherBuddy.Log.Warning($"高级脱困: 角色卡住了。在 {now.Subtract(_lastMovement).TotalSeconds} 秒内移动了 {_lastPosition.DistanceToPlayer()} yal");
-                    
-                    // Try jumping first if not flying/diving and haven't tried jumping recently
-                    if (now.Subtract(_lastJumpAttempt).TotalSeconds > GatherBuddy.Config.AutoGatherConfig.NavResetCooldown * 2.0 && IsJumpPossible())
-                    {
-                        _lastMovement = _lastJumpAttempt = now;
-                        _lastPosition = Player.Position;
-
-                        Jump();
-                    }
-                    else
-                    {
-                        // Either flying/diving, or jump didn't work - use normal unstuck
-                        Start();
-                    }
-                }
-            } 
-            else
-            {
-                //vnavmesh is generating path: update current position.
-                //Not checking IsPathGenerating because pathfinding may complete asynchronously, and this is handled by HandlePathfinding()
-                _lastPosition = Player.Position;
-                _lastMovement = now;
-            }
             return !IsRunning;
         }
 
@@ -110,11 +77,15 @@ namespace GatherBuddy.AutoGather.Movement
         private unsafe bool IsJumpPossible()
         {
             if (Dalamud.Conditions[ConditionFlag.InFlight] || Dalamud.Conditions[ConditionFlag.Diving] || Dalamud.Conditions[ConditionFlag.Jumping])
+            {
                 return false;
+            }
 
             var amInstance = FFXIVClientStructs.FFXIV.Client.Game.ActionManager.Instance();
             if (amInstance == null)
+            {
                 return false;
+            }
 
             var actionStatus = amInstance->GetActionStatus(FFXIVClientStructs.FFXIV.Client.Game.ActionType.GeneralAction, 2);
             return actionStatus == 0;
@@ -122,7 +93,7 @@ namespace GatherBuddy.AutoGather.Movement
 
         private unsafe void Jump()
         {
-                GatherBuddy.Log.Debug($"高级脱困: 尝试跳跃");
+            GatherBuddy.Log.Debug($"高级脱困: 尝试跳跃");
 
             var amInstance = FFXIVClientStructs.FFXIV.Client.Game.ActionManager.Instance();
 
@@ -150,10 +121,10 @@ namespace GatherBuddy.AutoGather.Movement
 
             var rng = new Random();
             Vector3 landablePosition = default;
-            
-            for (int distance = 15; distance <= 60; distance += 5)
+
+            for (var distance = 15; distance <= 60; distance += 5)
             {
-                for (int angleStep = 0; angleStep < 16; angleStep++)
+                for (var angleStep = 0; angleStep < 16; angleStep++)
                 {
                     var angle = (float)(angleStep * Math.PI * 2 / 16);
                     var offset = new Vector3(
@@ -161,18 +132,18 @@ namespace GatherBuddy.AutoGather.Movement
                         0,
                         (float)Math.Sin(angle) * distance
                     );
-                    
+
                     var testPosition = Player.Position + offset;
-                    
+
                     try
                     {
                         var floorPosition = VNavmesh.Query.Mesh.PointOnFloor.Invoke(testPosition, true, 50f);
-                        
+
                         if (floorPosition.HasValue && floorPosition.Value != default)
                         {
                             var distanceToFloor = Vector3.Distance(floorPosition.Value, Player.Position);
                             var heightDiff = Math.Abs(floorPosition.Value.Y - testPosition.Y);
-                            
+
                             if (distanceToFloor > 10f && heightDiff < 30f)
                             {
                                 landablePosition = floorPosition.Value;
@@ -186,17 +157,19 @@ namespace GatherBuddy.AutoGather.Movement
                         GatherBuddy.Log.Debug($"查询网格时出错，距离 {distance}，角度 {angleStep}: {ex.Message}");
                     }
                 }
-                
+
                 if (landablePosition != default)
+                {
                     break;
+                }
             }
-            
+
             if (landablePosition == default)
             {
                 GatherBuddy.Log.Error("[钓鱼脱困] 严重: 在 60y 范围内找不到任何可降落位置。需要手动干预");
                 return;
             }
-            
+
             _movementController.DesiredPosition = landablePosition;
             _movementController.Enabled = true;
             _unstuckStart = DateTime.Now;
@@ -210,11 +183,14 @@ namespace GatherBuddy.AutoGather.Movement
                 Stop();
             }
         }
-        
+
+        public void Cancel()
+            => Stop();
+
         private void Stop()
         {
             _movementController.Enabled = false;
-            _lastCheck = DateTime.MinValue;
+            ResetTracking();
             Dalamud.Framework.Update -= RunningUpdate;
         }
 

@@ -1,16 +1,14 @@
-using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using GatherBuddy.Vulcan;
 using Lumina.Excel.Sheets;
 using System;
-using System.Linq;
-using FFXIVClientStructs.FFXIV.Client.Game;
-using FFXIVClientStructs.FFXIV.Client.Game.UI;
 
 namespace GatherBuddy.Crafting;
 
 public static class CraftingStateBuilder
 {
-public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
+    public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
     {
         try
         {
@@ -80,7 +78,10 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
             {
                 var playerState = PlayerState.Instance();
                 if (playerState == null)
+                {
                     return null;
+                }
+
                 return playerState->Attributes[70];
             }
         }
@@ -98,7 +99,10 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
             {
                 var playerState = PlayerState.Instance();
                 if (playerState == null)
+                {
                     return null;
+                }
+
                 return playerState->Attributes[71];
             }
         }
@@ -116,7 +120,10 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
             {
                 var playerState = PlayerState.Instance();
                 if (playerState == null)
+                {
                     return null;
+                }
+
                 return playerState->Attributes[11];
             }
         }
@@ -146,7 +153,9 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                 };
 
                 if (manipulationQuestId == 0)
+                {
                     return false;
+                }
 
                 return QuestManager.IsQuestComplete(manipulationQuestId);
             }
@@ -163,13 +172,17 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
         {
             var player = Dalamud.Objects.LocalPlayer;
             if (player == null)
+            {
                 return false;
+            }
 
             unsafe
             {
                 var inventoryManager = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance();
                 if (inventoryManager == null)
+                {
                     return false;
+                }
 
                 var jobCrystal = inventoryManager->GetInventorySlot(FFXIVClientStructs.FFXIV.Client.Game.InventoryType.EquippedItems, 13);
                 return jobCrystal != null && jobCrystal->ItemId != 0;
@@ -193,16 +206,74 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
         }
     }
 
-    public static GameStateBuilder.RecipeInfo BuildRecipeInfo(Recipe recipe)
+    // Resolve fixed and adjustable recipes from the live CN sheets before applying
+    // their percentage factors. Adjustable recipes have an 80-point durability
+    // basis, as in Raphael 9311b0d's raphael-data::get_game_settings.
+    internal static bool TryResolveRecipeParameters(
+        Recipe recipe, int jobLevel, out RecipeLevelTable level, out int difficulty, out int quality, out int durability)
     {
-        var lt = recipe.RecipeLevelTable.Value;
-        var difficulty = (int)(lt.Difficulty * recipe.DifficultyFactor / 100);
-        var qualityMax = (int)(lt.Quality * recipe.QualityFactor / 100);
-        var durability = (int)(lt.Durability * recipe.DurabilityFactor / 100);
+        level = default;
+        difficulty = quality = durability = 0;
+        if (jobLevel <= 0)
+        {
+            return false;
+        }
+
+        var levelRowId = recipe.RecipeLevelTable.RowId;
+        var maxAdjustableLevel = recipe.MaxAdjustableJobLevel.RowId;
+        var effectiveJobLevel = 0u;
+        if (maxAdjustableLevel != 0)
+        {
+            var adjustments = Dalamud.GameData.GetExcelSheet<GathererCrafterLvAdjustTable>();
+            effectiveJobLevel = Math.Min((uint)jobLevel, maxAdjustableLevel);
+            if (adjustments == null || !adjustments.TryGetRow(effectiveJobLevel, out var adjustment))
+            {
+                return false;
+            }
+
+            levelRowId = adjustment.RecipeLevel.RowId;
+        }
+
+        var levels = Dalamud.GameData.GetExcelSheet<RecipeLevelTable>();
+        if (levels == null || !levels.TryGetRow(levelRowId, out level)
+            || level.ClassJobLevel == 0 || level.ProgressDivider == 0 || level.QualityDivider == 0
+            || (effectiveJobLevel != 0 && level.ClassJobLevel != effectiveJobLevel))
+        {
+            return false;
+        }
+
+        var scaledDifficulty = (long)level.Difficulty * recipe.DifficultyFactor / 100;
+        var scaledQuality = (long)level.Quality * recipe.QualityFactor / 100;
+        var scaledDurability = (long)(maxAdjustableLevel != 0 ? 80 : level.Durability) * recipe.DurabilityFactor / 100;
+        if (scaledDifficulty is < 1 or > int.MaxValue || scaledQuality is < 0 or > int.MaxValue
+            || scaledDurability is < 1 or > int.MaxValue)
+        {
+            return false;
+        }
+
+        difficulty = (int)scaledDifficulty;
+        quality = (int)scaledQuality;
+        durability = (int)scaledDurability;
+        return true;
+    }
+
+    // Preserve the simulator's explicit quality target for non-collectibles.
+    internal static int GetRecipeQualityTarget(Recipe recipe, int scaledQuality, bool isCollectible)
+        => !isCollectible && recipe.RequiredQuality > 0 ? checked((int)recipe.RequiredQuality) : scaledQuality;
+
+    public static bool TryBuildRecipeInfo(Recipe recipe, int jobLevel, out GameStateBuilder.RecipeInfo info)
+    {
+        info = null!;
+        if (!TryResolveRecipeParameters(recipe, jobLevel, out var lt, out var difficulty, out var qualityMax, out var durability))
+        {
+            return false;
+        }
+
         var qualityMin1 = 0;
         var qualityMin2 = 0;
         var qualityMin3 = 0;
         var isCollectible = recipe.ItemResult.Value.AlwaysCollectable;
+        qualityMax = GetRecipeQualityTarget(recipe, qualityMax, isCollectible);
 
         if (isCollectible)
         {
@@ -217,7 +288,9 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                     foreach (var param in row.HWDCrafterSupplyParams)
                     {
                         if (param.ItemTradeIn.RowId != itemId)
+                        {
                             continue;
+                        }
 
                         qualityMin1 = param.BaseCollectableRating * 10;
                         qualityMin2 = param.MidCollectableRating * 10;
@@ -227,7 +300,9 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                     }
 
                     if (found)
+                    {
                         break;
+                    }
                 }
             }
 
@@ -236,16 +311,26 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                 var satisfactionSheet = Dalamud.GameData.GetSubrowExcelSheet<SatisfactionSupply>();
                 if (satisfactionSheet != null)
                 {
-                    foreach (var row in satisfactionSheet.SelectMany(sheet => sheet))
+                    foreach (var subrows in satisfactionSheet)
                     {
-                        if (row.Item.RowId != itemId)
-                            continue;
+                        foreach (var row in subrows)
+                        {
+                            if (row.Item.RowId != itemId)
+                            {
+                                continue;
+                            }
 
-                        qualityMin1 = row.CollectabilityLow * 10;
-                        qualityMin2 = row.CollectabilityMid * 10;
-                        qualityMin3 = row.CollectabilityHigh * 10;
-                        found = true;
-                        break;
+                            qualityMin1 = row.CollectabilityLow * 10;
+                            qualityMin2 = row.CollectabilityMid * 10;
+                            qualityMin3 = row.CollectabilityHigh * 10;
+                            found = true;
+                            break;
+                        }
+
+                        if (found)
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -260,7 +345,9 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                         foreach (var entry in row.Item)
                         {
                             if (entry.ItemId.RowId != itemId)
+                            {
                                 continue;
+                            }
 
                             qualityMin1 = entry.CollectabilityMid * 10;
                             qualityMin2 = entry.CollectabilityHigh * 10;
@@ -269,7 +356,9 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                         }
 
                         if (found)
+                        {
                             break;
+                        }
                     }
                 }
             }
@@ -284,7 +373,9 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                         foreach (var entry in row.Item)
                         {
                             if (entry.ItemId.RowId != itemId)
+                            {
                                 continue;
+                            }
 
                             var breakpoints = entry.Collectability.Value;
                             qualityMin1 = breakpoints.CollectabilityLow * 10;
@@ -295,7 +386,9 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                         }
 
                         if (found)
+                        {
                             break;
+                        }
                     }
                 }
             }
@@ -305,17 +398,27 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
                 var collectableSheet = Dalamud.GameData.GetSubrowExcelSheet<CollectablesShopItem>();
                 if (collectableSheet != null)
                 {
-                    foreach (var row in collectableSheet.SelectMany(sheet => sheet))
+                    foreach (var subrows in collectableSheet)
                     {
-                        if (row.Item.RowId != itemId || row.CollectablesShopRefine.RowId == 0)
-                            continue;
+                        foreach (var row in subrows)
+                        {
+                            if (row.Item.RowId != itemId || row.CollectablesShopRefine.RowId == 0)
+                            {
+                                continue;
+                            }
 
-                        var breakpoints = row.CollectablesShopRefine.Value;
-                        qualityMin1 = breakpoints.LowCollectability * 10;
-                        qualityMin2 = breakpoints.MidCollectability * 10;
-                        qualityMin3 = breakpoints.HighCollectability * 10;
-                        found = true;
-                        break;
+                            var breakpoints = row.CollectablesShopRefine.Value;
+                            qualityMin1 = breakpoints.LowCollectability * 10;
+                            qualityMin2 = breakpoints.MidCollectability * 10;
+                            qualityMin3 = breakpoints.HighCollectability * 10;
+                            found = true;
+                            break;
+                        }
+
+                        if (found)
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -328,7 +431,6 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
         }
         else if (recipe.RequiredQuality > 0)
         {
-            qualityMax = (int)recipe.RequiredQuality;
             qualityMin1 = qualityMax;
             qualityMin2 = qualityMax;
             qualityMin3 = qualityMax;
@@ -338,7 +440,7 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
             qualityMin3 = qualityMax;
         }
 
-        return new GameStateBuilder.RecipeInfo(
+        info = new GameStateBuilder.RecipeInfo(
             RecipeId: recipe.RowId,
             Level: lt.ClassJobLevel,
             Difficulty: difficulty,
@@ -357,13 +459,20 @@ public static GameStateBuilder.PlayerStats GetCurrentPlayerStats()
             ConditionFlags: (ConditionFlags)lt.ConditionsFlag,
             HasMaterialMiracle: false
         );
+        return true;
     }
 
-    public static CraftState BuildCraftState(Recipe recipe)
+    public static bool TryBuildCraftState(Recipe recipe, out CraftState craft)
     {
+        craft = null!;
         var playerStats = GetCurrentPlayerStats();
-        var recipeInfo = BuildRecipeInfo(recipe);
-        return GameStateBuilder.BuildCraftState(recipeInfo, playerStats);
+        if (!TryBuildRecipeInfo(recipe, playerStats.Level, out var recipeInfo))
+        {
+            return false;
+        }
+
+        craft = GameStateBuilder.BuildCraftState(recipeInfo, playerStats);
+        return true;
     }
 
     public static StepState BuildInitialStepState(CraftState craft)

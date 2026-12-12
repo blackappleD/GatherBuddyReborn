@@ -1,16 +1,15 @@
+using GatherBuddy.Plugin;
+using GatherBuddy.Vulcan;
+using Lumina.Excel.Sheets;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using GatherBuddy.Plugin;
-using Lumina.Excel.Sheets;
-using Newtonsoft.Json;
-using GatherBuddy.Vulcan;
 
 namespace GatherBuddy.Crafting;
 
@@ -19,7 +18,8 @@ public class RaphaelSolveCoordinator
     private readonly RaphaelSolveCoordinatorConfig _config;
     private readonly ConcurrentDictionary<string, CachedRaphaelSolution> _cachedSolutions = new();
     private readonly ConcurrentDictionary<string, SolveTask> _inProgressTasks = new();
-    private readonly object _queueLock = new();
+    private readonly ConcurrentDictionary<string, byte> _loggedFailureKeys = new();
+    private readonly Lock _queueLock = new();
     private Queue<RaphaelSolveRequest> _urgentQueue = new();
     private Queue<RaphaelSolveRequest> _backgroundQueue = new();
     private int _activeSolveCount = 0;
@@ -37,7 +37,8 @@ public class RaphaelSolveCoordinator
         }
     }
 
-    private const string CacheFileName = "raphael_solution_cache.json";
+    // The old cache contains results solved from the bundled international recipe catalog.
+    private const string CacheFileName = "raphael_solution_cache_cn_v2.json";
 
     public RaphaelSolveCoordinator(RaphaelSolveCoordinatorConfig? config = null)
     {
@@ -73,12 +74,16 @@ public class RaphaelSolveCoordinator
     private static void TryKillRaphaelProcess(Process? process, uint recipeId, string reason)
     {
         if (process == null)
+        {
             return;
+        }
 
         try
         {
             if (process.HasExited)
+            {
                 return;
+            }
 
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Killing Raphael process for recipe {recipeId} due to {reason}");
             process.Kill();
@@ -96,11 +101,19 @@ public class RaphaelSolveCoordinator
         {
             var file = Functions.ObtainSaveFile(CacheFileName);
             if (file == null)
+            {
                 return;
+            }
 
-            var toSave = _cachedSolutions.Values
-                .Where(s => !s.IsFailed)
-                .ToList();
+            var toSave = new List<CachedRaphaelSolution>();
+            foreach (var solution in _cachedSolutions.Values)
+            {
+                if (!solution.IsFailed)
+                {
+                    toSave.Add(solution);
+                }
+            }
+
 
             File.WriteAllText(file.FullName, JsonConvert.SerializeObject(toSave, Formatting.Indented));
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Saved {toSave.Count} solutions to cache");
@@ -117,18 +130,25 @@ public class RaphaelSolveCoordinator
         {
             var file = Functions.ObtainSaveFile(CacheFileName);
             if (file == null || !file.Exists)
+            {
                 return;
+            }
 
             var solutions = JsonConvert.DeserializeObject<List<CachedRaphaelSolution>>(File.ReadAllText(file.FullName));
             if (solutions == null)
+            {
                 return;
+            }
 
             var cutoff = DateTime.UtcNow.AddDays(-_config.SolutionCacheMaxAgeDays);
             var loaded = 0;
             foreach (var solution in solutions)
             {
                 if (solution.IsFailed || solution.GeneratedAt < cutoff)
+                {
                     continue;
+                }
+
                 _cachedSolutions.TryAdd(solution.Key, solution);
                 loaded++;
             }
@@ -147,10 +167,15 @@ public class RaphaelSolveCoordinator
     public bool EnqueueOrPromoteRequest(RaphaelSolveRequest request, RaphaelSolvePriority priority = RaphaelSolvePriority.Urgent)
     {
         if (!_config.RaphaelEnabled)
+        {
             return false;
+        }
+
         var (enqueued, promoted) = EnqueuePreparedRequests(new[] { request }, priority);
         if (enqueued + promoted <= 0)
+        {
             return false;
+        }
 
         ProcessPendingQueue();
         return true;
@@ -164,7 +189,7 @@ public class RaphaelSolveCoordinator
             return;
         }
 
-        var requestList = requests.ToList();
+        var requestList = new List<RaphaelSolveRequest>(requests);
         if (requestList.Count == 0)
         {
             GatherBuddy.Log.Debug("[RaphaelSolveCoordinator] No requests provided for Raphael enqueue");
@@ -199,7 +224,7 @@ public class RaphaelSolveCoordinator
         GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Starting Raphael enqueue for {jobStatsMap.Count} unique jobs");
 
         var uniqueCrafts = new Dictionary<string, RaphaelSolveRequest>();
-        var queueList = queue.ToList();
+        var queueList = new List<CraftingListItem>(queue);
         var recipeSheet = Dalamud.GameData.GetExcelSheet<Recipe>();
         if (recipeSheet == null)
         {
@@ -230,7 +255,7 @@ public class RaphaelSolveCoordinator
                 CP: stats.CP,
                 Manipulation: stats.Manipulation,
                 Specialist: stats.Specialist,
-                InitialQuality: CalculateInitialQuality(item, recipe)
+                InitialQuality: CalculateInitialQuality(item, recipe, stats.Level)
             );
 
             var key = request.GetKey();
@@ -258,15 +283,19 @@ public class RaphaelSolveCoordinator
         var uniqueCrafts = new Dictionary<string, RaphaelSolveRequest>();
         foreach (var item in queue)
         {
-            var stats = recipeStats.FirstOrDefault(s => s.RecipeId == item.RecipeId);
+            var stats = recipeStats.Find(s => s.RecipeId == item.RecipeId);
             if (stats.RecipeId == 0)
+            {
                 continue;
-            
+            }
+
             var recipe = RecipeManager.GetRecipe(item.RecipeId);
             if (recipe == null)
+            {
                 continue;
-            
-            var initialQuality = CalculateInitialQuality(item, recipe.Value);
+            }
+
+            var initialQuality = CalculateInitialQuality(item, recipe.Value, stats.Level);
 
             var request = new RaphaelSolveRequest(
                 RecipeId: stats.RecipeId,
@@ -283,7 +312,7 @@ public class RaphaelSolveCoordinator
             uniqueCrafts.TryAdd(key, request);
         }
 
-        GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Extracted {uniqueCrafts.Count} unique crafts from queue of {queue.Count()} items");
+        GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Extracted {uniqueCrafts.Count} unique crafts from queue of {CountItems(queue)} items");
         GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Enqueuing {uniqueCrafts.Count} unique crafts for Raphael solving at {priority} priority (max concurrent: {_config.MaxConcurrentRaphaelProcesses})");
         var (enqueued, promoted) = EnqueuePreparedRequests(uniqueCrafts.Values, priority);
         var (urgentQueued, backgroundQueued) = GetQueuedCounts();
@@ -302,7 +331,7 @@ public class RaphaelSolveCoordinator
         GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Starting Raphael enqueue: Craftsmanship={playerCraftsmanship}, Control={playerControl}, CP={playerCP}, Level={playerLevel}, Manipulation={manipulationUnlocked}, Specialist={isSpecialist}");
 
         var uniqueCrafts = ExtractUniqueCrafts(queue, playerCraftsmanship, playerControl, playerCP, playerLevel, manipulationUnlocked, isSpecialist);
-        GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Extracted {uniqueCrafts.Count} unique crafts from queue of {queue.Count()} items");
+        GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Extracted {uniqueCrafts.Count} unique crafts from queue of {CountItems(queue)} items");
 
         GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Enqueuing {uniqueCrafts.Count} unique crafts for Raphael solving at {priority} priority (max concurrent: {_config.MaxConcurrentRaphaelProcesses})");
         var (enqueued, promoted) = EnqueuePreparedRequests(uniqueCrafts, priority);
@@ -320,7 +349,11 @@ public class RaphaelSolveCoordinator
         {
             if (cached.IsFailed)
             {
-                GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Solution for {key} previously failed: {cached.FailureReason}");
+                if (_loggedFailureKeys.TryAdd(key, 0))
+                {
+                    GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Solution for {key} previously failed: {cached.FailureReason}");
+                }
+
                 return false;
             }
 
@@ -331,9 +364,18 @@ public class RaphaelSolveCoordinator
         return false;
     }
 
-    public IEnumerable<CachedRaphaelSolution> GetAllCachedSolutions()
+    public List<CachedRaphaelSolution> GetAllCachedSolutions()
     {
-        return _cachedSolutions.Values.Where(s => !s.IsFailed).ToList();
+        var solutions = new List<CachedRaphaelSolution>(_cachedSolutions.Count);
+        foreach (var (_, solution) in _cachedSolutions)
+        {
+            if (!solution.IsFailed)
+            {
+                solutions.Add(solution);
+            }
+        }
+
+        return solutions;
     }
 
     public bool HasFailedSolution(RaphaelSolveRequest request, out string? failureReason)
@@ -367,15 +409,22 @@ public class RaphaelSolveCoordinator
     public void ClearIfAutoEnabled()
     {
         if (!_config.AutoClearSolutionCache)
+        {
             return;
+        }
+
         GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Auto-clearing solution cache on queue start ({_cachedSolutions.Count} solutions)");
         _cachedSolutions.Clear();
+        _loggedFailureKeys.Clear();
     }
 
     public void ReenqueueIfMissing(RaphaelSolveRequest request)
     {
         if (!_config.RaphaelEnabled || IsKnown(request))
+        {
             return;
+        }
+
         GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Re-enqueueing missing solution for recipe {request.RecipeId}");
         EnqueueOrPromoteRequest(request, RaphaelSolvePriority.Urgent);
     }
@@ -384,6 +433,7 @@ public class RaphaelSolveCoordinator
     {
         CancelAllPendingSolves();
         _cachedSolutions.Clear();
+        _loggedFailureKeys.Clear();
         Save();
     }
 
@@ -410,7 +460,9 @@ public class RaphaelSolveCoordinator
 
         GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] Cancelled Raphael queue: {cancelledQueuedCount} queued, {cancelledActiveCount} active");
         if (cancelledQueuedCount > 0 || cancelledActiveCount > 0)
+        {
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Queue stop requested while {_cachedSolutions.Count} cached solutions remain available");
+        }
     }
 
     public bool RemoveCachedSolution(RaphaelSolveRequest request)
@@ -418,6 +470,7 @@ public class RaphaelSolveCoordinator
         var key = request.GetKey();
         if (_cachedSolutions.TryRemove(key, out _))
         {
+            _loggedFailureKeys.TryRemove(key, out _);
             Save();
             return true;
         }
@@ -427,13 +480,17 @@ public class RaphaelSolveCoordinator
     private int GetQueuedSolveCount()
     {
         lock (_queueLock)
+        {
             return _urgentQueue.Count + _backgroundQueue.Count;
+        }
     }
 
     private (int Urgent, int Background) GetQueuedCounts()
     {
         lock (_queueLock)
+        {
             return (_urgentQueue.Count, _backgroundQueue.Count);
+        }
     }
 
     private (int Enqueued, int Promoted) EnqueuePreparedRequests(IEnumerable<RaphaelSolveRequest> requests, RaphaelSolvePriority priority)
@@ -486,13 +543,43 @@ public class RaphaelSolveCoordinator
             : _backgroundQueue;
 
     private bool ContainsQueuedRequestLocked(string key)
-        => _urgentQueue.Any(request => request.GetKey() == key)
-            || _backgroundQueue.Any(request => request.GetKey() == key);
+        => ContainsRequest(_urgentQueue, key) || ContainsRequest(_backgroundQueue, key);
+
+    private static bool ContainsRequest(Queue<RaphaelSolveRequest> queue, string key)
+    {
+        foreach (var request in queue)
+        {
+            if (request.GetKey() == key)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int CountItems(IEnumerable<CraftingListItem> items)
+    {
+        if (items is ICollection<CraftingListItem> collection)
+        {
+            return collection.Count;
+        }
+
+        var count = 0;
+        foreach (var _ in items)
+        {
+            count++;
+        }
+
+        return count;
+    }
 
     private static bool TryRemoveQueuedRequestLocked(ref Queue<RaphaelSolveRequest> queue, string key)
     {
         if (queue.Count == 0)
+        {
             return false;
+        }
 
         var removed = false;
         var retained = new Queue<RaphaelSolveRequest>(queue.Count);
@@ -512,7 +599,7 @@ public class RaphaelSolveCoordinator
         return removed;
     }
 
-    private List<RaphaelSolveRequest> ExtractUniqueCrafts(
+    private static List<RaphaelSolveRequest> ExtractUniqueCrafts(
         IEnumerable<CraftingListItem> queue,
         int playerCraftsmanship,
         int playerControl,
@@ -540,22 +627,25 @@ public class RaphaelSolveCoordinator
                 CP: playerCP,
                 Manipulation: manipulationUnlocked,
                 Specialist: isSpecialist,
-                InitialQuality: CalculateInitialQuality(item, recipe.Value)
+                InitialQuality: CalculateInitialQuality(item, recipe.Value, playerLevel)
             );
 
             var key = request.GetKey();
             uniqueCrafts.TryAdd(key, request);
         }
 
-        return uniqueCrafts.Values.ToList();
+        return [.. uniqueCrafts.Values];
     }
 
-    private static int CalculateInitialQuality(CraftingListItem item, Recipe recipe)
+    private static int CalculateInitialQuality(CraftingListItem item, Recipe recipe, int jobLevel)
     {
         item.QualityPolicy ??= CraftingQualityPolicyResolver.Resolve(recipe, item.CraftSettings);
         if (item.IngredientPreferences.Count == 0)
+        {
             item.IngredientPreferences = item.QualityPolicy.BuildGuaranteedHQPreferences();
-        return item.QualityPolicy.CalculateGuaranteedInitialQuality(recipe);
+        }
+
+        return item.QualityPolicy.CalculateGuaranteedInitialQuality(recipe, jobLevel);
     }
 
     private void ProcessPendingQueue()
@@ -579,7 +669,9 @@ public class RaphaelSolveCoordinator
             }
 
             if (request == null || priority == null)
+            {
                 break;
+            }
 
             var (urgentQueued, backgroundQueued) = GetQueuedCounts();
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Processing {priority} queue: {urgentQueued} urgent, {backgroundQueued} background remaining, {_activeSolveCount}/{_config.MaxConcurrentRaphaelProcesses} active");
@@ -628,6 +720,47 @@ public class RaphaelSolveCoordinator
         }
     }
 
+    private static string SummarizeFailure(int exitCode, string stderr)
+    {
+        if (stderr.Contains("Failed to solve: NoSolution", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Raphael 无法在当前属性下为该配方找到可行手法。"
+                 + "你的作业精度、加工精度、制作力或等级可能不足以应对此配方难度。";
+        }
+
+        if (stderr.Contains("panicked at", StringComparison.OrdinalIgnoreCase))
+        {
+            string? panicLine = null;
+            foreach (var rawLine in stderr.Split('\n'))
+            {
+                var trimmed = rawLine.Trim();
+                if (trimmed.StartsWith("Failed to solve", StringComparison.OrdinalIgnoreCase))
+                {
+                    panicLine = trimmed;
+                    break;
+                }
+            }
+
+            panicLine ??= "Raphael 在求解过程中意外崩溃。";
+            return $"{panicLine}（退出代码 {exitCode}）。";
+        }
+
+        string? firstLine = null;
+        foreach (var rawLine in stderr.Split('\n'))
+        {
+            var trimmed = rawLine.Trim();
+            if (trimmed.Length > 0)
+            {
+                firstLine = trimmed;
+                break;
+            }
+        }
+
+        return string.IsNullOrEmpty(firstLine)
+            ? $"Raphael 异常退出（退出代码 {exitCode}）。"
+            : $"{firstLine}（退出代码 {exitCode}）。";
+    }
+
     private async Task ExecuteRaphaelSolve(RaphaelSolveRequest request, CancellationToken ct)
     {
         var key = request.GetKey();
@@ -641,20 +774,20 @@ public class RaphaelSolveCoordinator
         {
             var raphaelPath = GetRaphaelCliPath();
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Raphael executable path: {raphaelPath}");
-            
+
             if (string.IsNullOrEmpty(raphaelPath))
             {
                 cacheEntry.IsFailed = true;
-                cacheEntry.FailureReason = "raphael-cli.exe path is empty";
+                cacheEntry.FailureReason = "尚未设置 raphael-cli.exe 的路径";
                 _cachedSolutions[key] = cacheEntry;
                 GatherBuddy.Log.Error("[RaphaelSolveCoordinator] FAIL: raphael-cli.exe path could not be resolved - plugin directory is unavailable");
                 return;
             }
-            
+
             if (!File.Exists(raphaelPath))
             {
                 cacheEntry.IsFailed = true;
-                cacheEntry.FailureReason = $"raphael-cli.exe not found at {raphaelPath}";
+                cacheEntry.FailureReason = $"在 {raphaelPath} 找不到 raphael-cli.exe";
                 _cachedSolutions[key] = cacheEntry;
                 GatherBuddy.Log.Error($"[RaphaelSolveCoordinator] FAIL: raphael-cli.exe not found at {raphaelPath}. Ensure the plugin was downloaded/updated with the latest version.");
                 return;
@@ -662,7 +795,7 @@ public class RaphaelSolveCoordinator
 
             var args = BuildRaphaelArguments(request);
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Raphael arguments: {args}");
-            
+
             process = new Process
             {
                 StartInfo = new ProcessStartInfo
@@ -691,7 +824,7 @@ public class RaphaelSolveCoordinator
             if (process.ExitCode != 0)
             {
                 cacheEntry.IsFailed = true;
-                cacheEntry.FailureReason = $"Exit code {process.ExitCode}: {error}";
+                cacheEntry.FailureReason = SummarizeFailure(process.ExitCode, error);
                 _cachedSolutions[key] = cacheEntry;
                 GatherBuddy.Log.Error($"[RaphaelSolveCoordinator] FAIL: Raphael exited with code {process.ExitCode} for recipe {request.RecipeId}");
                 GatherBuddy.Log.Error($"[RaphaelSolveCoordinator] FAIL: Raphael stderr: {error}");
@@ -701,18 +834,18 @@ public class RaphaelSolveCoordinator
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Parsing Raphael output for recipe {request.RecipeId}...");
             var actionIds = ParseRaphaelOutput(output);
             GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Parsed {actionIds.Count} action IDs");
-            
+
             if (actionIds.Count == 0)
             {
                 cacheEntry.IsFailed = true;
-                cacheEntry.FailureReason = "No actions generated";
+                cacheEntry.FailureReason = "求解器未生成制作技能";
                 _cachedSolutions[key] = cacheEntry;
                 GatherBuddy.Log.Error($"[RaphaelSolveCoordinator] FAIL: Raphael generated empty solution for recipe {request.RecipeId}");
                 GatherBuddy.Log.Debug($"[RaphaelSolveCoordinator] Raphael stdout was: {output}");
                 return;
             }
 
-        cacheEntry.ActionIds = actionIds;
+            cacheEntry.ActionIds = actionIds;
             _cachedSolutions[key] = cacheEntry;
             GatherBuddy.Log.Information($"[RaphaelSolveCoordinator] SUCCESS: Raphael solved recipe {request.RecipeId} with {actionIds.Count} actions");
             Save();
@@ -728,7 +861,7 @@ public class RaphaelSolveCoordinator
             TryKillRaphaelProcess(process, request.RecipeId, "timeout");
             await DrainProcessOutputAsync(outputTask, errorTask).ConfigureAwait(false);
             cacheEntry.IsFailed = true;
-            cacheEntry.FailureReason = "Solve timeout";
+            cacheEntry.FailureReason = "求解超时";
             _cachedSolutions[key] = cacheEntry;
             GatherBuddy.Log.Error($"[RaphaelSolveCoordinator] FAIL: Raphael solve timeout for recipe {request.RecipeId} (timeout: {_config.RaphaelTimeoutMinutes} minutes)");
         }
@@ -748,44 +881,98 @@ public class RaphaelSolveCoordinator
 
     private string BuildRaphaelArguments(RaphaelSolveRequest request)
     {
+        if (request.Level is < 1 or > 100
+            || request.Craftsmanship is < 1 or > ushort.MaxValue
+            || request.Control is < 0 or > ushort.MaxValue
+            || request.CP is < 0 or > ushort.MaxValue)
+        {
+            throw new InvalidOperationException("Invalid CN crafting stats for Raphael.");
+        }
+
+        var recipe = RecipeManager.GetRecipe(request.RecipeId)
+            ?? throw new InvalidOperationException($"CN recipe {request.RecipeId} was not found.");
+        if (!CraftingStateBuilder.TryResolveRecipeParameters(recipe, request.Level, out var level, out var progress, out var quality, out var durability)
+            || level.ClassJobLevel > 100)
+        {
+            throw new InvalidOperationException($"国服配方 {request.RecipeId} 的制作等级数据缺失或无效，无法使用 Raphael。请改用已验证的自定义宏，或手动制作。");
+        }
+
+        // Use the same flooring and level-dependent modifiers as Vulcan's CN simulator.
+        var craft = new CraftState
+        {
+            StatLevel = request.Level,
+            StatCraftsmanship = request.Craftsmanship,
+            StatControl = request.Control,
+            CraftLevel = level.ClassJobLevel,
+            CraftProgressDivider = level.ProgressDivider,
+            CraftProgressModifier = level.ProgressModifier,
+            CraftQualityDivider = level.QualityDivider,
+            CraftQualityModifier = level.QualityModifier,
+        };
+        quality = CraftingStateBuilder.GetRecipeQualityTarget(recipe, quality, recipe.ItemResult.Value.AlwaysCollectable);
+        var baseProgress = Simulator.BaseProgress(craft);
+        var baseQuality = Simulator.BaseQuality(craft);
+        if (progress is < 1 or > ushort.MaxValue || quality is < 0 or > ushort.MaxValue
+            || durability is < 1 or > ushort.MaxValue || baseProgress is < 1 or > ushort.MaxValue
+            || baseQuality is < 0 or > ushort.MaxValue)
+        {
+            throw new InvalidOperationException($"CN recipe values are outside Raphael's input range for recipe {request.RecipeId}.");
+        }
+
+        // With base increases overridden, Raphael uses its level map only for action
+        // eligibility (Trained Eye); the custom-recipe RLVL placeholder is unused.
+        // Never pass recipe, item, food or potion IDs to the built-in international catalog.
         var args = new StringBuilder();
-        args.Append($"solve --recipe-id {request.RecipeId} ");
-        args.Append($"--level {request.Level} ");
-        args.Append($"--stats {request.Craftsmanship} {request.Control} {request.CP} ");
+        args.Append(System.FormattableString.Invariant($"solve --custom-recipe 0 {progress} {quality} {durability} {(recipe.IsExpert ? 1 : 0)} "));
+        args.Append(System.FormattableString.Invariant($"--override-base-increases {level.ClassJobLevel} {baseProgress} {baseQuality} "));
+        args.Append(System.FormattableString.Invariant($"--level {request.Level} "));
+        args.Append(System.FormattableString.Invariant($"--stats {request.Craftsmanship} {request.Control} {request.CP} "));
 
         if (request.Manipulation)
+        {
             args.Append("--manipulation ");
+        }
 
         if (request.InitialQuality > 0)
-            args.Append($"--initial {request.InitialQuality} ");
+        {
+            args.Append(System.FormattableString.Invariant($"--initial-quality {Math.Min(request.InitialQuality, quality)} "));
+        }
 
         if (_config.RaphaelBackloadProgress)
+        {
             args.Append("--backload-progress ");
+        }
 
         if (_config.RaphaelAllowSpecialistActions && request.Specialist)
+        {
             args.Append("--heart-and-soul --quick-innovation ");
+        }
 
         args.Append("--output-variables action_ids");
 
         return args.ToString();
     }
 
-    private List<uint> ParseRaphaelOutput(string output)
+    private static List<uint> ParseRaphaelOutput(string output)
     {
         var actionIds = new List<uint>();
 
         if (string.IsNullOrWhiteSpace(output))
+        {
             return actionIds;
+        }
 
         try
         {
             var cleaned = output.Replace("[", "").Replace("]", "").Replace("\"", "").Trim();
-            var parts = cleaned.Split(new[] { ',' }, System.StringSplitOptions.RemoveEmptyEntries);
+            var parts = cleaned.Split([','], System.StringSplitOptions.RemoveEmptyEntries);
 
             foreach (var part in parts)
             {
                 if (uint.TryParse(part.Trim(), out var actionId))
+                {
                     actionIds.Add(actionId);
+                }
             }
         }
         catch (Exception ex)
@@ -796,13 +983,15 @@ public class RaphaelSolveCoordinator
         return actionIds;
     }
 
-    private string GetRaphaelCliPath()
+    private static string GetRaphaelCliPath()
     {
         try
         {
             var pluginDir = Path.GetDirectoryName(Dalamud.PluginInterface?.AssemblyLocation?.FullName ?? "");
             if (string.IsNullOrEmpty(pluginDir))
+            {
                 return string.Empty;
+            }
 
             return Path.Combine(pluginDir, "raphael-cli.exe");
         }

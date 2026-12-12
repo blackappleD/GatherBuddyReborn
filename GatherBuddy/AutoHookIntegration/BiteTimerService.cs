@@ -1,15 +1,16 @@
+using GatherBuddy.AutoHookIntegration.Models;
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text.Json;
-using GatherBuddy.AutoHookIntegration.Models;
 
 namespace GatherBuddy.AutoHookIntegration;
 
 public class BiteTimerService
 {
-    private readonly Dictionary<uint, BiteTimerData> _biteTimers = new();
+    private const string FishListFileName = "fish_list.json";
+
+    private readonly Dictionary<uint, BiteTimerData> _biteTimers = [];
     private bool _isLoaded;
 
     public BiteTimerService(string pluginConfigDirectory)
@@ -21,29 +22,37 @@ public class BiteTimerService
     {
         try
         {
-            var biteTimersPath = FindAutoHookBiteTimersFile(pluginConfigDirectory);
-            if (biteTimersPath == null)
+            var fishListPath = FindAutoHookFishListFile(pluginConfigDirectory);
+            if (fishListPath == null)
             {
-                GatherBuddy.Log.Warning("[BiteTimerService] AutoHook bitetimers.json not found. Bite timers will not be available for preset generation.");
+                GatherBuddy.Log.Warning($"[BiteTimerService] AutoHook {FishListFileName} not found. Bite timers will not be available for preset generation.");
                 return;
             }
 
-
-            var json = File.ReadAllText(biteTimersPath);
-            var biteTimersArray = JsonSerializer.Deserialize<List<BiteTimerData>>(json);
-
-            if (biteTimersArray == null)
+            List<BiteTimerData>? fishList;
+            using (var stream = new FileStream(fishListPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
-                GatherBuddy.Log.Error("[BiteTimerService] Failed to deserialize bitetimers.json");
+                fishList = JsonSerializer.Deserialize<List<BiteTimerData>>(stream);
+            }
+
+            if (fishList == null)
+            {
+                GatherBuddy.Log.Error($"[BiteTimerService] Failed to deserialize {fishListPath}");
                 return;
             }
 
-            foreach (var biteTimer in biteTimersArray)
+            foreach (var fish in fishList)
             {
-                _biteTimers[biteTimer.ItemId] = biteTimer;
+                if (fish.ItemId == 0 || fish.Max <= 0 || fish.Max < fish.Min)
+                {
+                    continue;
+                }
+
+                _biteTimers[fish.ItemId] = fish;
             }
 
             _isLoaded = true;
+            GatherBuddy.Log.Debug($"[BiteTimerService] Loaded bite timers for {_biteTimers.Count} fish from {fishListPath}");
         }
         catch (Exception ex)
         {
@@ -51,13 +60,13 @@ public class BiteTimerService
         }
     }
 
-    private string? FindAutoHookBiteTimersFile(string pluginConfigDirectory)
+    private static string? FindAutoHookFishListFile(string pluginConfigDirectory)
     {
         try
         {
             var configDir = new DirectoryInfo(pluginConfigDirectory);
             var xivLauncherRoot = configDir.Parent?.Parent;
-            
+
             if (xivLauncherRoot == null || !xivLauncherRoot.Exists)
             {
                 GatherBuddy.Log.Debug("[BiteTimerService] Could not find XIVLauncher root directory");
@@ -65,28 +74,27 @@ public class BiteTimerService
             }
 
             var installedPluginsDir = Path.Combine(xivLauncherRoot.FullName, "installedPlugins", "AutoHook");
-            
+
             if (!Directory.Exists(installedPluginsDir))
             {
                 GatherBuddy.Log.Debug("[BiteTimerService] AutoHook plugin directory not found");
                 return null;
             }
 
-            var versionDirs = Directory.GetDirectories(installedPluginsDir)
-                .OrderByDescending(d => d)
-                .ToArray();
+            var versionDirs = Directory.GetDirectories(installedPluginsDir);
+            Array.Sort(versionDirs, CompareVersionDirectoriesDescending);
 
             foreach (var versionDir in versionDirs)
             {
-                var biteTimersPath = Path.Combine(versionDir, "Data", "FishData", "bitetimers.json");
-                
-                if (File.Exists(biteTimersPath))
+                var fishListPath = Path.Combine(versionDir, "Data", "FishData", FishListFileName);
+
+                if (File.Exists(fishListPath))
                 {
-                    return biteTimersPath;
+                    return fishListPath;
                 }
             }
 
-            GatherBuddy.Log.Debug("[BiteTimerService] bitetimers.json not found in any AutoHook version directory");
+            GatherBuddy.Log.Debug($"[BiteTimerService] {FishListFileName} not found in any AutoHook version directory");
             return null;
         }
         catch (Exception ex)
@@ -96,10 +104,30 @@ public class BiteTimerService
         }
     }
 
+    private static int CompareVersionDirectoriesDescending(string lhs, string rhs)
+    {
+        var lhsParsed = Version.TryParse(Path.GetFileName(lhs), out var lhsVersion);
+        var rhsParsed = Version.TryParse(Path.GetFileName(rhs), out var rhsVersion);
+
+        if (lhsParsed && rhsParsed)
+        {
+            return rhsVersion!.CompareTo(lhsVersion);
+        }
+
+        if (lhsParsed != rhsParsed)
+        {
+            return lhsParsed ? -1 : 1;
+        }
+
+        return string.Compare(rhs, lhs, StringComparison.OrdinalIgnoreCase);
+    }
+
     public BiteTimerData? GetBiteTimers(uint fishItemId)
     {
         if (!_isLoaded)
+        {
             return null;
+        }
 
         return _biteTimers.GetValueOrDefault(fishItemId);
     }

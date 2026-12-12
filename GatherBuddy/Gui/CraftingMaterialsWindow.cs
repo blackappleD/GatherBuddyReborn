@@ -20,7 +20,9 @@ using AtkStage = FFXIVClientStructs.FFXIV.Component.GUI.AtkStage;
 using AtkTooltipManager = FFXIVClientStructs.FFXIV.Component.GUI.AtkTooltipManager;
 using AtkTooltipType = FFXIVClientStructs.FFXIV.Component.GUI.AtkTooltipType;
 using AtkUnitBase = FFXIVClientStructs.FFXIV.Component.GUI.AtkUnitBase;
+using BitfieldUptime = GatherBuddy.Time.BitfieldUptime;
 using DetailKind = FFXIVClientStructs.FFXIV.Client.Enums.DetailKind;
+using NodeType = GatherBuddy.Enums.NodeType;
 
 namespace GatherBuddy.Gui;
 
@@ -67,7 +69,9 @@ public class CraftingMaterialsWindow : Window
         ushort IconId,
         bool IsPrecraft,
         IReadOnlyList<CurrencyOption> CurrencyOptions,
-        MobDropItemInfo DropInfo);
+        MobDropItemInfo DropInfo,
+        NodeType TimedNodeType,
+        string TimedNodeUptimes);
     private sealed record MaterialPanel(
         string Id,
         string Label,
@@ -76,7 +80,8 @@ public class CraftingMaterialsWindow : Window
         RetainerColumnMode RetainerColumns,
         IReadOnlyList<VendorBuyListManager.VendorTargetRequest>? VendorTargets,
         bool ShowCurrencyTotals = false,
-        bool PreferBicolorDefault = false);
+        bool PreferBicolorDefault = false,
+        bool ShowTimedNodeColumn = false);
 
     private readonly record struct CurrencyOption(uint CurrencyItemId, uint CostPerItem, string Name, ushort IconId, VendorCurrencyGroup Group);
     private readonly record struct CurrencyTotal(uint CurrencyItemId, long Amount, string Name, ushort IconId);
@@ -276,7 +281,7 @@ public class CraftingMaterialsWindow : Window
             var panel = _cachedPanels[i];
             var isLast   = i == _cachedPanels.Count - 1;
             var spanFull = panelColumns == 1 || isLast && _cachedPanels.Count % 2 == 1;
-            DrawMaterialPanel(panel.Id, panel.Label, panel.Accent, panel.Entries, panel.RetainerColumns, spanFull ? avail.X : panelW, panelH, panel.VendorTargets, panel.ShowCurrencyTotals, panel.PreferBicolorDefault);
+            DrawMaterialPanel(panel.Id, panel.Label, panel.Accent, panel.Entries, panel.RetainerColumns, spanFull ? avail.X : panelW, panelH, panel.VendorTargets, panel.ShowCurrencyTotals, panel.PreferBicolorDefault, panel.ShowTimedNodeColumn);
             if (panelColumns == 2 && !spanFull && i % 2 == 0)
                 ImGui.SameLine();
         }
@@ -429,7 +434,7 @@ public class CraftingMaterialsWindow : Window
 
             var nonCraftRetainerMode = showRetainer ? RetainerColumnMode.Total : RetainerColumnMode.None;
             var craftRetainerMode = showRetainer ? RetainerColumnMode.Split : RetainerColumnMode.None;
-            if (gatherList.Count > 0) _cachedPanels.Add(new MaterialPanel("##gather", "采集", AccentGather, gatherList, nonCraftRetainerMode, null));
+            if (gatherList.Count > 0) _cachedPanels.Add(new MaterialPanel("##gather", "采集", AccentGather, gatherList, nonCraftRetainerMode, null, ShowTimedNodeColumn: true));
             if (dropList.Count > 0) _cachedPanels.Add(new MaterialPanel("##drop", "掉落 / 双色", AccentDrop, dropList, nonCraftRetainerMode, null, ShowCurrencyTotals: true, PreferBicolorDefault: true));
             if (shopList.Count > 0) _cachedPanels.Add(new MaterialPanel("##shop", "特殊货币", AccentShop, shopList, nonCraftRetainerMode, BuildVendorBuyListTargets(shopList), ShowCurrencyTotals: true));
             if (vendorList.Count > 0) _cachedPanels.Add(new MaterialPanel("##vendor", "商店", AccentVendor, vendorList, nonCraftRetainerMode, BuildVendorBuyListTargets(vendorList)));
@@ -473,8 +478,22 @@ public class CraftingMaterialsWindow : Window
         var skipExtras = CraftingRowIcons.IsElementalCrystal(itemId);
         var currencyOptions = skipExtras ? Array.Empty<CurrencyOption>() : ResolveCurrencyOptions(itemId);
         var dropInfo = skipExtras ? MobDropItemInfo.Empty : MobDropInfoCache.GetDropInfoForItem(itemId);
-        entry = new MaterialEntry(itemId, have, retNQ, retHQ, needed, effectiveAvailable, item.Name.ExtractText(), item.Icon, isPrecraft, currencyOptions, dropInfo);
+        var (timedNodeType, timedNodeUptimes) = ResolveTimedNode(itemId);
+        entry = new MaterialEntry(itemId, have, retNQ, retHQ, needed, effectiveAvailable, item.Name.ExtractText(), item.Icon, isPrecraft, currencyOptions, dropInfo,
+            timedNodeType, timedNodeUptimes);
         return true;
+    }
+
+    // An item's NodeType is 常规 as soon as any of its nodes is regular, so 未知/限时/传说 means every node is timed.
+    private static (NodeType, string) ResolveTimedNode(uint itemId)
+    {
+        if (!GatherBuddy.GameData.Gatherables.TryGetValue(itemId, out var gatherable)
+         || gatherable.NodeType is not (NodeType.未知 or NodeType.限时 or NodeType.传说)
+         || gatherable.NodeList.Count == 0)
+            return (NodeType.无, string.Empty);
+
+        var uptimes = gatherable.NodeList.Select(n => n.Times).Aggregate(BitfieldUptime.Combine).PrintHours();
+        return (gatherable.NodeType, uptimes);
     }
 
     private static IReadOnlyList<CurrencyOption> ResolveCurrencyOptions(uint itemId)
@@ -538,7 +557,7 @@ public class CraftingMaterialsWindow : Window
         string id, string label, Vector4 accent,
         IReadOnlyList<MaterialEntry> entries,
         RetainerColumnMode retainerColumnMode, float width, float height, IReadOnlyList<VendorBuyListManager.VendorTargetRequest>? vendorTargets,
-        bool showCurrencyTotals, bool preferBicolorDefault)
+        bool showCurrencyTotals, bool preferBicolorDefault, bool showTimedNodeColumn)
     {
         static void DrawCenteredHeader(string text, string? tooltip = null)
         {
@@ -565,7 +584,8 @@ public class CraftingMaterialsWindow : Window
                     ImGui.Separator();
                 }
             }
-            var colCount = retainerColumnMode switch
+            var timedColumns = showTimedNodeColumn ? 1 : 0;
+            var colCount = timedColumns + retainerColumnMode switch
             {
                 RetainerColumnMode.None  => 4,
                 RetainerColumnMode.Total => 5,
@@ -581,6 +601,8 @@ public class CraftingMaterialsWindow : Window
             {
                 ImGui.TableSetupScrollFreeze(0, 1);
                 ImGui.TableSetupColumn("",     ImGuiTableColumnFlags.WidthStretch);
+                if (showTimedNodeColumn)
+                    ImGui.TableSetupColumn("限时", ImGuiTableColumnFlags.WidthFixed, numW);
                 ImGui.TableSetupColumn("拥有", ImGuiTableColumnFlags.WidthFixed, numW);
                 switch (retainerColumnMode)
                 {
@@ -594,7 +616,7 @@ public class CraftingMaterialsWindow : Window
                 }
                 ImGui.TableSetupColumn("需要", ImGuiTableColumnFlags.WidthFixed, numW);
                 ImGui.TableSetupColumn("%",    ImGuiTableColumnFlags.WidthFixed, barW);
-                var needIdx = retainerColumnMode switch
+                var needIdx = timedColumns + retainerColumnMode switch
                 {
                     RetainerColumnMode.None  => 2,
                     RetainerColumnMode.Total => 3,
@@ -606,18 +628,23 @@ public class CraftingMaterialsWindow : Window
                 ImGui.TableSetColumnIndex(0);
                 using (ImRaii.PushColor(ImGuiCol.Text, accent))
                     ImGui.TableHeader(label);
-                ImGui.TableSetColumnIndex(1);
+                if (showTimedNodeColumn)
+                {
+                    ImGui.TableSetColumnIndex(1);
+                    DrawCenteredHeader("限时", "仅在特定艾欧泽亚时间出现的采集点 (未知 / 限时 / 传说)\n悬停查看出现时段");
+                }
+                ImGui.TableSetColumnIndex(timedColumns + 1);
                 DrawCenteredHeader("持有");
                 switch (retainerColumnMode)
                 {
                     case RetainerColumnMode.Total:
-                        ImGui.TableSetColumnIndex(2);
+                        ImGui.TableSetColumnIndex(timedColumns + 2);
                         DrawCenteredHeader("雇员", "雇员总计 (通过 Allagan Tools)");
                         break;
                     case RetainerColumnMode.Split:
-                        ImGui.TableSetColumnIndex(2);
+                        ImGui.TableSetColumnIndex(timedColumns + 2);
                         DrawCenteredHeader("雇员NQ", "雇员 NQ (通过 Allagan Tools)");
-                        ImGui.TableSetColumnIndex(3);
+                        ImGui.TableSetColumnIndex(timedColumns + 3);
                         DrawCenteredHeader("雇员HQ", "雇员 HQ (通过 Allagan Tools)");
                         break;
                 }
@@ -646,7 +673,7 @@ public class CraftingMaterialsWindow : Window
                     while (clipper.Step())
                     {
                         for (var i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
-                            DrawPanelRow(entries[i], retainerColumnMode, vendorTargets, maxNameWidth, preferBicolorDefault);
+                            DrawPanelRow(entries[i], retainerColumnMode, vendorTargets, maxNameWidth, preferBicolorDefault, showTimedNodeColumn);
                     }
                     clipper.End();
                     clipper.Destroy();
@@ -660,7 +687,7 @@ public class CraftingMaterialsWindow : Window
     }
 
     private void DrawPanelRow(MaterialEntry entry, RetainerColumnMode retainerColumnMode,
-        IReadOnlyList<VendorBuyListManager.VendorTargetRequest>? vendorTargets, float maxNameWidth, bool preferBicolorDefault)
+        IReadOnlyList<VendorBuyListManager.VendorTargetRequest>? vendorTargets, float maxNameWidth, bool preferBicolorDefault, bool showTimedNodeColumn)
     {
         var itemId            = entry.ItemId;
         var have              = entry.Have;
@@ -765,6 +792,12 @@ public class CraftingMaterialsWindow : Window
             }
         }
 
+        if (showTimedNodeColumn)
+        {
+            ImGui.TableNextColumn();
+            DrawTimedNodeCell(entry);
+        }
+
         var haveColor = satisfied ? new Vector4(0.4f, 1f, 0.4f, 1f) : new Vector4(1f, 0.45f, 0.45f, 1f);
         ImGui.TableNextColumn();
         CenterNum(have, haveColor);
@@ -824,6 +857,24 @@ public class CraftingMaterialsWindow : Window
                 barMin.Y + (barMax.Y - barMin.Y - pctSize.Y) * 0.5f),
             ImGui.GetColorU32(ImGuiCol.Text),
             pctText);
+    }
+
+    private static void DrawTimedNodeCell(MaterialEntry entry)
+    {
+        var timed = entry.TimedNodeType != NodeType.无;
+        var text  = timed ? entry.TimedNodeType.ToString() : "-";
+        var color = entry.TimedNodeType switch
+        {
+            NodeType.未知 => new Vector4(1.00f, 0.85f, 0.20f, 1f),
+            NodeType.限时 => new Vector4(0.35f, 0.90f, 0.90f, 1f),
+            NodeType.传说 => new Vector4(0.80f, 0.55f, 1.00f, 1f),
+            _           => new Vector4(0.4f, 0.4f, 0.4f, 1f),
+        };
+        var off = (ImGui.GetColumnWidth() - ImGui.CalcTextSize(text).X) * 0.5f;
+        if (off > 0f) ImGui.SetCursorPosX(ImGui.GetCursorPosX() + off);
+        ImGui.TextColored(color, text);
+        if (timed && ImGui.IsItemHovered())
+            ImGui.SetTooltip($"{entry.TimedNodeType}采集点\n出现时段: {entry.TimedNodeUptimes}");
     }
 
     private void DrawVendorBuyListPopup(MaterialEntry entry, IReadOnlyList<VendorBuyListManager.VendorTargetRequest>? vendorTargets)

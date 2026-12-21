@@ -1,3 +1,29 @@
+diff --git a/RebornMaterial/M3Draw.cs b/RebornMaterial/M3Draw.cs
+index 34fbe1b55e40e8249fd22e8c473dabe83872a1c5..bfb8e05946e039c67d14789f1246bc2bf38e9338 100644
+--- a/RebornMaterial/M3Draw.cs
++++ b/RebornMaterial/M3Draw.cs
+@@ -141,12 +141,19 @@ public static class M3Draw
+ 		drawList.AddRectFilledMultiColor(min, max, topColor, topColor, bottomColor, bottomColor);
+ 	}
+ 
++	internal static float WindowTitleBarHeight()
++	{
++		var window = ImGuiP.GetCurrentWindow();
++		return window.IsNull ? 0f : MathF.Max(0f, window.TitleBarHeight());
++	}
++
+ 	public static void WindowBackdrop(float rounding, float height = 200f)
+ 	{
+ 		var s = M3.Scheme;
+ 		var drawList = ImGui.GetWindowDrawList();
+-		var windowPos = ImGui.GetWindowPos();
+-		var windowSize = ImGui.GetWindowSize();
++		var titleBar = new Vector2(0f, WindowTitleBarHeight());
++		var windowPos = ImGui.GetWindowPos() + titleBar;
++		var windowSize = Vector2.Max(Vector2.One, ImGui.GetWindowSize() - titleBar);
+ 		var top = M3.Alpha(s.SurfaceContainer, 0.65f);
+ 		var max = new Vector2(windowPos.X + windowSize.X, windowPos.Y + MathF.Min(height * M3.Scale, windowSize.Y));
+ 		rounding = MathF.Min(rounding, (max.Y - windowPos.Y) * 0.5f);
 diff --git a/RebornMaterial/M3PanelWindow.cs b/RebornMaterial/M3PanelWindow.cs
 index d1fd34e494d8679408fd341eab4e9be66e27b64c..9d63226542f0ceca6002d0da74670709a00f7154 100644
 --- a/RebornMaterial/M3PanelWindow.cs
@@ -366,10 +392,23 @@ index 1475de9812a0e79ac9edf153d0d0b6199c85b6cc..3a1b33688d06eec0177329b69c907068
  		}
  
 diff --git a/RebornMaterial/M3WindowFold.cs b/RebornMaterial/M3WindowFold.cs
-index 259a641a875e5400df4c07a6b47852e4c21f3e56..eca12b33feca8c8db9be09efb8217002d4959aa2 100644
+index 259a641a875e5400df4c07a6b47852e4c21f3e56..1fcd2faf4ccf45b609aa4d80f9c71fc01fb5ba96 100644
 --- a/RebornMaterial/M3WindowFold.cs
 +++ b/RebornMaterial/M3WindowFold.cs
-@@ -193,7 +193,7 @@ public sealed class M3WindowFold
+@@ -169,8 +169,10 @@ public sealed class M3WindowFold
+ 	public void BeginDraw()
+ 	{
+ 		PopStyle();
+-		_windowPos = ImGui.GetWindowPos();
+-		_windowSize = ImGui.GetWindowSize();
++		// Docked windows get a tab bar in the title bar area even with NoTitleBar; keep content below it.
++		var top = new Vector2(0f, M3Draw.WindowTitleBarHeight());
++		_windowPos = ImGui.GetWindowPos() + top;
++		_windowSize = Vector2.Max(Vector2.One, ImGui.GetWindowSize() - top);
+ 		M3Gamepad.ReportFocus(BlocksGameInput);
+ 	}
+ 
+@@ -193,7 +195,7 @@ public sealed class M3WindowFold
  			ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoBackground);
  	}
  

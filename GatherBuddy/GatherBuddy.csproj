@@ -98,5 +98,18 @@
 	  <PackageReference Update="DotNet.ReproducibleBuilds" Version="2.0.5" />
 	</ItemGroup>
 
+  <!-- Raphael is launched from the plugin assembly directory at runtime. Keep the
+       CLI beside every local or CI build output, including custom output paths. -->
+  <ItemGroup>
+    <None Include="..\build-configuration\raphael\raphael-cli.exe"
+          Link="raphael-cli.exe"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\build-configuration\raphael\LICENSE.raphael-rs.txt"
+          Link="LICENSE.raphael-rs.txt"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 
 </Project>

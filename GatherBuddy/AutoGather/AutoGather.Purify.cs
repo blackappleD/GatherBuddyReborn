@@ -12,7 +12,7 @@ namespace GatherBuddy.AutoGather
     {
         private bool HasReducibleItems()
         {
-            if (!GatherBuddy.Config.AutoGatherConfig.DoReduce || Dalamud.Conditions[ConditionFlag.Mounted])
+            if ((!GatherBuddy.Config.AutoGatherConfig.DoReduce && !GatherBuddy.Config.AutoGatherConfig.ReduceAfterEachNode && !ReduceAfterEachNodeOverride) || Dalamud.Conditions[ConditionFlag.Mounted])
             {
                 return false;
             }

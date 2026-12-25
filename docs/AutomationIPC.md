@@ -12,7 +12,7 @@ Lets other plugins start Vulcan, AutoGather and vendor runs, track them, and get
 
 - **Automation**: `ApiVersion`, `IsBusy`, `GetState`
 - **Vulcan**: `GetPlan`, `StartList`, `GetStatus`, `GetResult`, `Pause`, `Resume`, `Stop`, `RunFinished` (event)
-- **AutoGather**: `CanGather`, `StartList`, `GetRunStatus`, `GetResult`, `Stop`, `RunFinished` (event)
+- **AutoGather**: `CanGather`, `GetLists`, `StartList`, `GetRunStatus`, `GetResult`, `Stop`, `RunFinished` (event)
 - **Timed**: `GetWindows`
 - **Vendor**: `CanBuy`, `StartList`, `GetRunStatus`, `GetResult`, `Stop`, `RunFinished` (event)
 
@@ -24,9 +24,12 @@ Lets other plugins start Vulcan, AutoGather and vendor runs, track them, and get
 ```
 { "name": "Daily", "recipes": [ { "itemId": 5057, "job": "BSM", "items": 3 } ], "skipIfEnough": true }
 ```
-- **AutoGather** (`StartList`): `exclusive` (default on) turns your other lists off during the run and back on after. `countRetainers` counts retainer stock too.
+- **AutoGather** (`GetLists`, `StartList`): `GetLists` returns configured, non-fallback lists with enabled item targets. `StartList` accepts `listKeys` to run one or more returned lists. `exclusive` (default on) turns your other lists off during the run and back on after. `countRetainers` counts retainer stock too. `reduceAfterEachNode` temporarily enables collectable reduction after each closed gathering node for this run. It defaults off.
 ```
 { "name": "Daily", "items": [ { "itemId": 5111, "quantity": 3 } ] }
+```
+```
+{ "name": "Timed gather", "listKeys": [ "Folder/Materials", "Fish" ], "reduceAfterEachNode": true }
 ```
 - **Timed** (`GetWindows`): read-only, no run is started. `{"itemIds":[5111]}`. Each item is resolved the same way `CanGather` resolves it and gets the best current/next window from the uptime data behind the gather window countdown: `state` is `always`, `active` (currently up), `upcoming` (next window not yet open) or `never`, with `start`/`end` (Unix ms server time, only for `active`/`upcoming`), `startInSeconds`/`endInSeconds`, `nodeType`, `territoryId` and `territory`. The reply also carries `now` and `precog` (GBR's timed-node lead time in seconds). Items GBR cannot gather are listed in `rejected`.
 ```

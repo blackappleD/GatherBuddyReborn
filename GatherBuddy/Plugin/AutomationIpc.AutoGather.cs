@@ -21,6 +21,35 @@ public sealed partial class AutomationIpc
     public bool AutoGatherCanGather(uint itemId)
         => !IsDisposed && ResolveGatherable(itemId) != null;
 
+    /// <summary>Configured non-fallback gathering lists and their enabled item targets.</summary>
+    [EzIPC("AutoGather.GetLists")]
+    public string AutoGatherGetLists()
+        => OnFramework(() => Serialize(BuildAutoGatherLists()), Error("Could not read auto-gather lists."));
+
+    private object BuildAutoGatherLists()
+    {
+        var lists = new List<object>();
+        foreach (var configuredList in _plugin.AutoGatherListsManager.Lists)
+        {
+            if (configuredList.Fallback || configuredList.Description == OwnedListMarker) continue;
+            var items = new List<object>();
+            foreach (var item in configuredList.Items)
+            {
+                if (!configuredList.EnabledItems.TryGetValue(item, out var isEnabled) || !isEnabled) continue;
+                items.Add(new { itemId = item.ItemId, name = item.Name[GatherBuddy.Language], quantity = configuredList.Quantities[item] });
+            }
+            lists.Add(new
+            {
+                key = string.IsNullOrEmpty(configuredList.FolderPath) ? configuredList.Name : $"{configuredList.FolderPath}/{configuredList.Name}",
+                name = configuredList.Name,
+                folderPath = configuredList.FolderPath,
+                enabled = configuredList.Enabled,
+                items,
+            });
+        }
+        return new { ok = true, lists };
+    }
+
     /// <summary>
     /// Gather until the bag holds at least the requested quantity of each item, using a temporary auto-gather list.
     /// Returns <c>{ok, runId, state, items, rejected}</c>.
@@ -84,7 +113,21 @@ public sealed partial class AutomationIpc
             return Error(error);
         }
 
-        if (request.Items == null || request.Items.Count == 0)
+        var itemRequests = request.Items ?? [];
+        if (request.ListKeys is { Count: > 0 })
+        {
+            var selectedKeys = new HashSet<string>(request.ListKeys, StringComparer.OrdinalIgnoreCase);
+            foreach (var configuredList in _plugin.AutoGatherListsManager.Lists)
+            {
+                var key = string.IsNullOrEmpty(configuredList.FolderPath) ? configuredList.Name : $"{configuredList.FolderPath}/{configuredList.Name}";
+                if (configuredList.Fallback || !selectedKeys.Contains(key)) continue;
+                foreach (var item in configuredList.Items)
+                    if (configuredList.EnabledItems.TryGetValue(item, out var enabled) && enabled)
+                        itemRequests.Add(new ItemTargetRequest { ItemId = item.ItemId, Quantity = configuredList.Quantities[item] });
+            }
+        }
+
+        if (itemRequests.Count == 0)
         {
             return Error("Request had no items.");
         }
@@ -97,7 +140,7 @@ public sealed partial class AutomationIpc
 
         var accepted = new List<GatherTarget>();
         var rejected = new List<object>();
-        foreach (var (itemId, quantity) in MergeTargets(request.Items))
+        foreach (var (itemId, quantity) in MergeTargets(itemRequests))
         {
             var item = ResolveGatherable(itemId);
             if (item == null)
@@ -160,6 +203,8 @@ public sealed partial class AutomationIpc
         manager.AddList(list);
         manager.SetActiveItems();
         manager.Save();
+
+        GatherBuddy.AutoGather.ReduceAfterEachNodeOverride = request.ReduceAfterEachNode;
 
         GatherBuddy.AutoGather.Enabled = true;
         if (!GatherBuddy.AutoGather.Enabled)
@@ -228,6 +273,8 @@ public sealed partial class AutomationIpc
             manager.DeleteList(run.List);
             run.List = null;
         }
+
+        GatherBuddy.AutoGather.ReduceAfterEachNodeOverride = false;
 
         if (run.DisabledLists.Count > 0)
         {
@@ -364,7 +411,9 @@ public sealed partial class AutomationIpc
     {
         public string? Name { get; set; }
         public List<ItemTargetRequest>? Items { get; set; }
+        public List<string>? ListKeys { get; set; }
         public bool Exclusive { get; set; } = true;
         public bool CountRetainers { get; set; }
+        public bool ReduceAfterEachNode { get; set; }
     }
 }

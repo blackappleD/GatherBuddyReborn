@@ -18,7 +18,8 @@
     <GetFileHash Files="@(_GbrDalamudCnBinary)" Algorithm="SHA256">
       <Output TaskParameter="Items" ItemName="_GbrDalamudCnHashed" />
     </GetFileHash>
-    <Error Condition="'%(_GbrDalamudCnHashed.FileHash)' != '%(_GbrDalamudCnHashed.Sha256)'"
+    <!-- Local opt-out for development builds against the installed CN launcher files. Path and resolution checks remain active. -->
+    <Error Condition="'$(SkipGbrDalamudCnHashCheck)' != 'true' and '%(_GbrDalamudCnHashed.FileHash)' != '%(_GbrDalamudCnHashed.Sha256)'"
            Text="CN reference %(_GbrDalamudCnHashed.Filename).dll does not match the pinned Ottercorp distribution. Use scripts/install-dalamud-cn.ps1." />
   </Target>
 

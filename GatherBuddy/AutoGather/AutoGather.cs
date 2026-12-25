@@ -42,6 +42,7 @@ namespace GatherBuddy.AutoGather
 {
     public partial class AutoGather : IDisposable
     {
+        internal bool ReduceAfterEachNodeOverride { get; set; }
         public AutoGather(GatherBuddy plugin)
         {
             // Initialize the task manager
@@ -2714,6 +2715,16 @@ namespace GatherBuddy.AutoGather
 
                     return !IsGathering;
                 }, "等待采集界面关闭或确认对话框弹出");
+            }
+
+            if (closeGathering && (ReduceAfterEachNodeOverride || GatherBuddy.Config.AutoGatherConfig.ReduceAfterEachNode) && (gatheringOpen || masterpieceOpen))
+            {
+                TaskManager.Enqueue(() =>
+                {
+                    if (!Enabled || (!ReduceAfterEachNodeOverride && !GatherBuddy.Config.AutoGatherConfig.ReduceAfterEachNode) || !HasReducibleItems()) return;
+                    if (Player.Job == 18 && GatherBuddy.Config.AutoGatherConfig.DeferReductionDuringFishingBuffs && (IsFishing || HasActiveFishingBuff())) return;
+                    ReduceItems(true);
+                }, "采集点结束后精选收藏品");
             }
         }
 

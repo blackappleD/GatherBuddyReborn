@@ -134,6 +134,8 @@ internal sealed partial class GatherBuddySettings
                       + "而不是只精选一种。",
                         AutoCfg.AlwaysReduceAllItems, v => AutoCfg.AlwaysReduceAllItems = v);
                 }),
+                Toggle("每个采集点后精选", "离开采集点后自动精选背包中所有可精选物品。默认关闭。",
+                    () => AutoCfg.ReduceAfterEachNode, v => AutoCfg.ReduceAfterEachNode = v),
                 Custom("Wait for AutoRetainer multi-mode threshold seconds delay timed nodes 等待 AutoRetainer 多角色模式 阈值 秒数 延后 限时点", () =>
                 {
                     SettingRows.PluginSwitch("等待 AutoRetainer 多角色模式",

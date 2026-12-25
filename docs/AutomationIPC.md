@@ -13,6 +13,7 @@ Lets other plugins start Vulcan, AutoGather and vendor runs, track them, and get
 - **Automation**: `ApiVersion`, `IsBusy`, `GetState`
 - **Vulcan**: `GetPlan`, `StartList`, `GetStatus`, `GetResult`, `Pause`, `Resume`, `Stop`, `RunFinished` (event)
 - **AutoGather**: `CanGather`, `StartList`, `GetRunStatus`, `GetResult`, `Stop`, `RunFinished` (event)
+- **Timed**: `GetWindows`
 - **Vendor**: `CanBuy`, `StartList`, `GetRunStatus`, `GetResult`, `Stop`, `RunFinished` (event)
 
 `StartList` replies with a `runId`. `RunFinished` sends the result when the run ends, and `GetResult` returns it later by `runId`.
@@ -26,6 +27,10 @@ Lets other plugins start Vulcan, AutoGather and vendor runs, track them, and get
 - **AutoGather** (`StartList`): `exclusive` (default on) turns your other lists off during the run and back on after. `countRetainers` counts retainer stock too.
 ```
 { "name": "Daily", "items": [ { "itemId": 5111, "quantity": 3 } ] }
+```
+- **Timed** (`GetWindows`): read-only, no run is started. `{"itemIds":[5111]}`. Each item is resolved the same way `CanGather` resolves it and gets the best current/next window from the uptime data behind the gather window countdown: `state` is `always`, `active` (currently up), `upcoming` (next window not yet open) or `never`, with `start`/`end` (Unix ms server time, only for `active`/`upcoming`), `startInSeconds`/`endInSeconds`, `nodeType`, `territoryId` and `territory`. The reply also carries `now` and `precog` (GBR's timed-node lead time in seconds). Items GBR cannot gather are listed in `rejected`.
+```
+{ "itemIds": [5111, 5112] }
 ```
 - **Vendor** (`StartList`): needs Allagan Tools or Allagan Item Search. `gilOnly` (default on) skips items sold for other currencies.
 ```
